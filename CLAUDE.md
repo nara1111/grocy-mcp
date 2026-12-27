@@ -25,6 +25,7 @@ Claude works in Dev. Run the server against production Grocy only when the user 
 - **Skills reference MCP tools**: skills name tools (`get_stock(location_name=...)`), never raw API endpoints. When a tool is added or renamed, change the server first, then the skill.
 - **Status quo outside `docs/`**: code, config, comments and READMEs describe the current state. History belongs in commits, the changelog and ADRs.
 - **Changelog**: every user-visible change (`feat`, `fix`, breaking) adds a line to `docs/changelog-next.md` in the same commit (not `CHANGELOG.md`: Home Assistant shows that one from `main`). Versioning and release procedure: ADR-058 and the `grocy-mcp-build-release` skill.
+- **Branch names**: feature branches carry the issue number, `<type>/<issue>-<slug>` (`feat/63-receipt-alias-note`).
 - **Single source of truth**: each fact lives in one place (issue, doc, or chat reply); the others link to it.
 
 ## Agent skills
