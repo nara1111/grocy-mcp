@@ -262,6 +262,7 @@ async def test_line_note_is_learned_with_the_alias_and_used_by_the_next_receipt(
     line = {
         "text": "CHOC 0",
         "price": 1.50,
+        "amount": 1,
         "product_name": chocolate["name"],
         "note": " dark, 70 % ",
     }
@@ -333,6 +334,7 @@ async def test_line_note_without_remembered_alias_only_marks_the_stock_entry(
     line = {
         "text": "VARIOUS KINDS",
         "price": 1.50,
+        "amount": 1,
         "product_name": chocolate["name"],
         "note": "hazelnut",
         "remember_alias": False,
@@ -366,6 +368,7 @@ async def test_piece_line_of_product_stocked_in_g_needs_package_size(
     line = {"text": "CHEESE SLICES", "price": 1.99, "product_name": cheese["name"]}
     plan = await call_tool("check_receipt", store=store, total=1.99, lines=[line])
     assert plan["ok"] is False
+    assert _line(plan, 1)["status"] == "assigned"
     assert "package size" in _line(plan, 1)["issue"]
     assert "remembered" in _line(plan, 1)["issue"]
     plan = await call_tool(
@@ -378,6 +381,67 @@ async def test_piece_line_of_product_stocked_in_g_needs_package_size(
     )
     assert plan["ok"] is True, plan
     assert _line(plan, 1)["amount"] == 150
+
+
+@pytest.mark.parametrize("known_alias", [False, True])
+async def test_pack_count_is_asked_once_and_remembered(
+    call_tool, api_get, api_post, make_product, store, known_alias
+):
+    rolls = make_product("Rolls")  # bought and stocked in pieces
+    api_post(
+        "/api/objects/quantity_unit_conversions",
+        {
+            "from_qu_id": _unit_id(api_get, "kg"),
+            "to_qu_id": rolls["qu_id_stock"],
+            "factor": 20,
+            "product_id": rolls["id"],
+        },
+    )
+    line: dict[str, Any] = {"text": "BREAD ROLLS", "price": 4.0, "quantity": 2}
+    if known_alias:  # known text without a pack count, as a weight line leaves it
+        api_post(
+            "/api/objects/product_barcodes",
+            {"product_id": rolls["id"], "barcode": alias_for(store, "BREAD ROLLS")},
+        )
+    else:
+        line["product_name"] = rolls["name"]
+
+    rejected = await call_tool("purchase_receipt", store=store, total=4.0, lines=[line])
+    assert rejected["status"] == "rejected", rejected
+    first = _line(rejected, 1)
+    assert first["status"] == "needs_amount"
+    assert "pass amount" in first["issue"]
+    assert _stock(api_get, rolls["id"]) == []
+
+    once = await call_tool(
+        "purchase_receipt",
+        store=store,
+        total=4.0,
+        lines=[{**line, "amount": 12, "remember_alias": False}],
+    )
+    assert once["status"] == "booked", once
+    assert [b["amount"] for b in _barcodes(api_get, rolls["id"])] == [None] * known_alias
+
+    # The weight line of the same text comes first and has no count to remember.
+    lines = [{**line, "quantity": 0.5, "unit": "kg"}, {**line, "amount": 20}]
+    learned = await call_tool("purchase_receipt", store=store, total=8.0, lines=lines)
+    assert learned["status"] == "booked", learned
+    assert [e["amount"] for e in learned["booked"]] == [10, 20]
+    [barcode] = _barcodes(api_get, rolls["id"])
+    assert float(barcode["amount"]) == 10 and barcode["qu_id"] == rolls["qu_id_stock"]
+
+    later = {"text": "BREAD ROLLS", "price": 6.0, "quantity": 3}
+    plan = await call_tool("check_receipt", store=store, total=6.0, lines=[later])
+    assert plan["ok"] is True, plan
+    assert _line(plan, 1)["status"] == "alias" and _line(plan, 1)["amount"] == 30
+
+
+async def test_container_products_are_not_asked_for_a_count(call_tool, make_product, store):
+    tea = make_product("Tea", stock_unit="pack")
+    line = {"text": "HERBAL TEA", "price": 3.0, "quantity": 2, "product_name": tea["name"]}
+    plan = await call_tool("check_receipt", store=store, total=3.0, lines=[line])
+    assert plan["ok"] is True, plan
+    assert _line(plan, 1)["amount"] == 2 and "warning" not in _line(plan, 1)
 
 
 async def test_kg_line_needs_conversion_then_books(
@@ -524,7 +588,7 @@ async def test_piece_line_keeps_part_of_a_container(call_tool, api_get, api_post
 async def test_sum_mismatch_books_nothing(call_tool, api_get, make_product, store):
     oats = make_product("Oats")
     lines = [
-        {"text": "OAT FLAKES", "price": 1.69, "product_name": oats["name"]},
+        {"text": "OAT FLAKES", "price": 1.69, "amount": 1, "product_name": oats["name"]},
         {"text": "BAG FEE", "price": 0.20, "skip": True},
     ]
     result = await call_tool("purchase_receipt", store=store, total=1.99, lines=lines)
@@ -562,8 +626,8 @@ async def test_remember_alias_false_and_bare_number_learn_nothing(
 ):
     wafers = make_product("Wafers")
     lines = [
-        {"text": "Mixed varieties", "price": 2.35, "product_name": wafers["name"], "remember_alias": False},
-        {"text": "0", "price": 1.40, "product_name": wafers["name"]},
+        {"text": "Mixed varieties", "price": 2.35, "amount": 6, "product_name": wafers["name"], "remember_alias": False},
+        {"text": "0", "price": 1.40, "amount": 1, "product_name": wafers["name"]},
     ]
     result = await call_tool("purchase_receipt", store=store, total=3.75, lines=lines)
     assert result["status"] == "booked", result
@@ -583,8 +647,14 @@ async def test_alias_of_another_product_blocks_assignment(
     line = {"text": "GOLDEN FRUIT", "price": 1.0, "product_name": papaya["name"]}
     plan = await call_tool("check_receipt", store=store, total=1.0, lines=[line])
     assert plan["ok"] is False
-    assert quince["name"] in _line(plan, 1)["issue"]
+    first = _line(plan, 1)
+    # The alias conflict and the open pack count are asked together.
+    assert first["status"] == "needs_amount"
+    assert quince["name"] in first["issue"] and "pass amount" in first["issue"]
 
+    line["amount"] = 1
+    plan = await call_tool("check_receipt", store=store, total=1.0, lines=[line])
+    assert plan["ok"] is False and quince["name"] in _line(plan, 1)["issue"]
     plan = await call_tool(
         "check_receipt", store=store, total=1.0, lines=[{**line, "remember_alias": False}]
     )
@@ -694,8 +764,8 @@ async def test_shopping_list_reduced_and_deleted_including_parent(
             store=store,
             total=4.0,
             lines=[
-                {"text": "APPLES", "price": 3.0, "quantity": 3, "product_name": apple["name"]},
-                {"text": "PEAR", "price": 1.0, "quantity": 2, "product_name": pear["name"]},
+                {"text": "APPLES", "price": 3.0, "quantity": 3, "amount": 3, "product_name": apple["name"]},
+                {"text": "PEAR", "price": 1.0, "quantity": 2, "amount": 2, "product_name": pear["name"]},
             ],
         )
         assert result["status"] == "booked", result
@@ -839,8 +909,8 @@ async def test_same_text_assigned_to_two_products_blocks_both(
     plums = make_product("Plums")
     kiwis = make_product("Kiwis")
     lines = [
-        {"text": "EXOTIC FRUIT", "price": 1.0, "product_name": plums["name"]},
-        {"text": "EXOTIC  FRUIT", "price": 2.0, "product_name": kiwis["name"]},
+        {"text": "EXOTIC FRUIT", "price": 1.0, "amount": 1, "product_name": plums["name"]},
+        {"text": "EXOTIC  FRUIT", "price": 2.0, "amount": 1, "product_name": kiwis["name"]},
     ]
     plan = await call_tool("check_receipt", store=store, total=3.0, lines=lines)
     assert plan["ok"] is False
@@ -854,7 +924,7 @@ async def test_same_text_assigned_to_two_products_blocks_both(
 
 async def test_empty_store_is_rejected(call_tool, api_get, make_product):
     oats = make_product("Oats")
-    lines = [{"text": "OAT FLAKES", "price": 1.0, "product_name": oats["name"]}]
+    lines = [{"text": "OAT FLAKES", "price": 1.0, "amount": 1, "product_name": oats["name"]}]
     plan = await call_tool("check_receipt", store="  ", total=1.0, lines=lines)
     assert plan["ok"] is False and "store" in plan["error"]
     result = await call_tool("purchase_receipt", store="", total=1.0, lines=lines)
