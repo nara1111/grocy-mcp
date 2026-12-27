@@ -346,11 +346,12 @@ def _plan(client: GrocyClient, store: str, total: float, lines: list[ReceiptLine
                 package = factor(pid, purchase_qu, stock_qu)
                 unit = unit_name(stock_qu)
                 if is_measure(stock_qu) and package in (None, 1.0):
+                    remembered = "_learn" in entry or (own_alias and line.remember_alias)
                     entry["issue"] = (
                         f"{product['name']} is stocked in {unit} and its package size "
                         f"is unknown: pass amount = quantity x package size in {unit} "
                         f"(e.g. 150 for one pack of 150 {unit})."
-                        + (" It is remembered with the alias." if "_learn" in entry else "")
+                        + (" It is remembered with the alias." if remembered else "")
                     )
                     continue
                 if bought_in_pieces:
@@ -391,7 +392,7 @@ def _plan(client: GrocyClient, store: str, total: float, lines: list[ReceiptLine
         if "_receipt_alias" in entry:
             entry["_purchase_unit_price"] = line.price / line.quantity
         if line.unit == "piece" and "_no_package" not in entry and (
-            "_learn" in entry or (bought_in_pieces and line.remember_alias)
+            "_learn" in entry or (line.amount is not None and line.remember_alias)
         ):
             entry["_alias_amount"] = amount / line.quantity
         if "_learn" in entry:
@@ -622,8 +623,8 @@ def register(mcp: FastMCP, client: GrocyClient) -> None:
         by " · " when both are present. Assigned lines learn a receipt alias
         with the line's note (unless remember_alias is false). A known alias
         without a note gets the line's note; an existing alias note is never
-        overwritten (add_product_barcode changes it). The count per pack of a
-        product bought and stocked in pieces is remembered the same way.
+        overwritten (add_product_barcode changes it). The package size from
+        a piece line's amount is remembered the same way.
         After booking, matched and newly learned receipt aliases store
         last_price per purchase unit (line price divided by receipt
         quantity). Bought amounts are

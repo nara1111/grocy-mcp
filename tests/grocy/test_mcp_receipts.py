@@ -436,6 +436,64 @@ async def test_pack_count_is_asked_once_and_remembered(
     assert _line(plan, 1)["status"] == "alias" and _line(plan, 1)["amount"] == 30
 
 
+@pytest.mark.parametrize(
+    ("stock_unit", "purchase_unit", "first", "field", "size"),
+    [
+        # Bought by weight first, later sold as a tray.
+        ("g", "g", {"quantity": 0.5, "unit": "kg"}, "issue", 400),
+        # Booked 1 per piece once in spite of the warning (1:1 placeholder).
+        ("piece", "pack", {}, "warning", 6),
+    ],
+)
+async def test_known_alias_remembers_the_first_pack_size(
+    call_tool, api_get, api_post, make_product, store, stock_unit, purchase_unit, first, field, size
+):
+    product = make_product("Snack", stock_unit=stock_unit, purchase_unit=purchase_unit)
+    if stock_unit == "g":
+        api_post(
+            "/api/objects/quantity_unit_conversions",
+            {
+                "from_qu_id": _unit_id(api_get, "kg"),
+                "to_qu_id": product["qu_id_stock"],
+                "factor": 1000,
+                "product_id": product["id"],
+            },
+        )
+    line = {"text": "SNACK MIX", "price": 2.0}
+
+    async def buy(**extra: Any) -> tuple[float, Any]:
+        """Amount booked and the package size of the alias afterwards."""
+        result = await call_tool(
+            "purchase_receipt", store=store, total=2.0, lines=[{**line, **extra}]
+        )
+        assert result["status"] == "booked", result
+        [barcode] = _barcodes(api_get, product["id"])
+        return result["booked"][0]["amount"], barcode["amount"]
+
+    async def check(**extra: Any) -> dict[str, Any]:
+        plan = await call_tool(
+            "check_receipt", store=store, total=2.0, lines=[{**line, **extra}]
+        )
+        return _line(plan, 1)
+
+    assert (await buy(product_name=product["name"], **first))[1] is None
+    asked = (await check())[field]
+    if field == "issue":
+        assert "remembered" in asked
+        assert "remembered" not in (await check(remember_alias=False))[field]
+
+    assert await buy(quantity=2, amount=2 * size, remember_alias=False) == (2 * size, None)
+    assert await buy(quantity=2, amount=2 * size) == (2 * size, size)
+
+    later = await check(quantity=3)
+    assert later["amount"] == 3 * size
+    assert "issue" not in later and "warning" not in later
+    # Another amount counts for its line only, and a weight line goes by its weight.
+    assert await buy(amount=size + 1) == (size + 1, size)
+    if stock_unit == "g":
+        assert await buy(quantity=0.25, unit="kg") == (250, size)
+
+
 async def test_container_products_are_not_asked_for_a_count(call_tool, make_product, store):
     tea = make_product("Tea", stock_unit="pack")
     line = {"text": "HERBAL TEA", "price": 3.0, "quantity": 2, "product_name": tea["name"]}
