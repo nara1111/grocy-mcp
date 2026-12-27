@@ -272,6 +272,10 @@ async def test_replace_the_product_of_an_ingredient(
     position = api_get(path)
     assert position["product_id"] == int(ghee["id"])
     assert (position["amount"], position["qu_id"]) == (2, unit_ids["piece"])
+    # Cooking never deducts it.
+    [recipe] = await call_tool("get_recipes", query=recipe_name, details=True)
+    [ingredient] = recipe["ingredients"]
+    assert (ingredient["amount"], ingredient["stock_amount"]) == (2, 0)
 
 
 @pytest.mark.asyncio

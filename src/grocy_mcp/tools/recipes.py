@@ -225,17 +225,16 @@ def _show_in_ingredient_unit(
 
     Adds stock_amount and stock_qu_id when the units differ. Without a
     conversion the stored unit and amount stay (Grocy counts them 1:1 in the
-    stock unit) and no_conversion is set. With "only check a single unit in stock", Grocy keeps the amount as
-    entered, so it stays as is.
+    stock unit) and no_conversion is set. With "only check a single unit in
+    stock", Grocy keeps the amount as entered and never deducts it, so the
+    amount stays as is and stock_amount is 0.
     """
+    if position.get("only_check_single_unit_in_stock"):
+        ingredient["stock_amount"] = 0
+        return
     stock_qu_id = product.get("qu_id_stock")
     qu_id = ingredient.get("qu_id")
-    if (
-        stock_qu_id is None
-        or qu_id is None
-        or int(qu_id) == int(stock_qu_id)
-        or position.get("only_check_single_unit_in_stock")
-    ):
+    if stock_qu_id is None or qu_id is None or int(qu_id) == int(stock_qu_id):
         return
     stock_amount = float(ingredient.get("amount") or 0)
     amount = convert(
@@ -412,9 +411,10 @@ def register(mcp: FastMCP, client: GrocyClient) -> None:
             optional (true: not checked against stock). When the
             ingredient's unit is not the product's stock unit, also
             stock_amount and stock_unit_name, the amount Grocy deducts.
-            Without a conversion between the two units the ingredient keeps
-            its stored unit and carries a warning, and the recipe
-            unit_warnings (their count).
+            stock_amount 0: Grocy only checks that some is in stock and
+            deducts nothing. Without a conversion between the two units the
+            ingredient keeps its stored unit and carries a warning, and the
+            recipe unit_warnings (their count).
         """
         recipes = user_recipes(client)
         if query:
@@ -553,18 +553,22 @@ def register(mcp: FastMCP, client: GrocyClient) -> None:
 
     @mcp.tool(annotations=WRITE)
     def consume_recipe(
-        recipe_id: int | None = None, recipe_name: str = "", servings: float = 1.0
+        recipe_id: int | None = None, recipe_name: str = ""
     ) -> dict[str, Any]:
         """
-        Mark a recipe as cooked and deduct scaled ingredient amounts from stock.
+        Mark a recipe as cooked and deduct its ingredients from stock.
+
+        Grocy always books the servings set in the recipe (desired_servings
+        in get_recipes). If the user cooked another number, book each
+        ingredient with consume_product instead, scaled to that number.
 
         Returns:
-            status "success" with recipe_id, recipe_name and consumed: one
-            entry per product taken from stock with product_id, product_name,
-            amount and unit_name (the stock unit). Grocy takes only what is
-            in stock, so a missing ingredient is absent or has less. A
-            warning instead of consumed means: booked, but what was taken
-            could not be read.
+            status "success" with recipe_id, recipe_name, servings (the
+            number booked) and consumed: one entry per product taken from
+            stock with product_id, product_name, amount and unit_name (the
+            stock unit). Grocy takes only what is in stock, so a missing
+            ingredient is absent or has less. A warning instead of consumed
+            means: booked, but what was taken could not be read.
         """
         resolved = resolve_recipe(client, recipe_id, recipe_name)
         if not resolved["ok"]:
@@ -581,7 +585,7 @@ def register(mcp: FastMCP, client: GrocyClient) -> None:
             last = client.get(
                 "/api/objects/stock_log", params={"order": "id:desc", "limit": 1}
             )
-            client.post(f"/api/recipes/{recipe_id}/consume", {"servings": servings})
+            client.post(f"/api/recipes/{recipe_id}/consume", {})
         except Exception as exc:
             log.error("Failed to consume recipe: %s", exc)
             return {"status": "error", "error": str(exc)}
@@ -590,6 +594,7 @@ def register(mcp: FastMCP, client: GrocyClient) -> None:
             "status": "success",
             "recipe_id": recipe_id,
             "recipe_name": recipe["name"],
+            "servings": recipe["desired_servings"],
         }
         # Grocy answers with nothing; its journal has what this call booked.
         consumed: dict[int, float] = defaultdict(float)
