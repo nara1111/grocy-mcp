@@ -101,9 +101,11 @@ def register(mcp: FastMCP, client: GrocyClient) -> None:
             servings: Servings to plan; defaults to the recipe's base servings
 
         Returns:
-            status and result (with created_object_id), or status "error"
-            with error, matches and suggestion (plus available_sections for
-            an unknown meal_type)
+            status "success" with the new entry as get_meal_plan lists it:
+            id, day, type, recipe_id, recipe_name, recipe_servings,
+            section_id and section_name (null without a section). Or status
+            "error" with error, matches and suggestion (plus
+            available_sections for an unknown meal_type)
         """
         if not date:
             date = datetime.now().strftime("%Y-%m-%d")
@@ -114,6 +116,7 @@ def register(mcp: FastMCP, client: GrocyClient) -> None:
         recipe_id = int(resolved_recipe["id"])
 
         section_id = -1  # Grocy's built-in "no section"
+        section_name = None
         if meal_type:
             sections = [
                 s
@@ -137,9 +140,10 @@ def register(mcp: FastMCP, client: GrocyClient) -> None:
                     ),
                 }
             section_id = int(resolved_section["id"])
+            section_name = resolved_section["name"]
 
+        recipe = client.get(f"/api/objects/recipes/{recipe_id}")
         if servings is None:
-            recipe = client.get(f"/api/objects/recipes/{recipe_id}")
             servings = int(recipe.get("base_servings") or 1)
         if servings <= 0:
             return {"status": "error", "error": "servings must be greater than 0"}
@@ -153,8 +157,14 @@ def register(mcp: FastMCP, client: GrocyClient) -> None:
         }
 
         try:
-            result = client.post("/api/objects/meal_plan", body)
-            return {"status": "success", "result": result}
+            created = client.post("/api/objects/meal_plan", body)
+            return {
+                "status": "success",
+                "id": int(created["created_object_id"]),
+                **body,
+                "recipe_name": recipe["name"],
+                "section_name": section_name,
+            }
         except Exception as e:
             log.error("Failed to create meal plan entry: %s", e)
             return {"status": "error", "error": str(e)}

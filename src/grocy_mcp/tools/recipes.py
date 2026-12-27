@@ -10,6 +10,7 @@ from __future__ import annotations
 import base64
 import io
 import logging
+from collections import defaultdict
 from typing import TYPE_CHECKING, Any
 
 import httpx
@@ -100,6 +101,23 @@ def resolve_recipe(
         entity_label="recipe",
         required=required,
     )
+
+
+def named_amounts(client: GrocyClient, amounts: dict[int, float]) -> list[dict[str, Any]]:
+    """Turn {product_id: amount in the stock unit} into rows with product and unit name."""
+    if not amounts:
+        return []
+    products = {p["id"]: p for p in client.get("/api/objects/products")}
+    unit_names = names_by_id(client.get("/api/objects/quantity_units"))
+    return [
+        {
+            "product_id": product_id,
+            "product_name": products[product_id]["name"],
+            "amount": round(amount, 6),
+            "unit_name": unit_names.get(products[product_id]["qu_id_stock"]),
+        }
+        for product_id, amount in amounts.items()
+    ]
 
 
 def _match_product(client: GrocyClient, product_name: str) -> dict[str, Any]:
@@ -530,7 +548,17 @@ def register(mcp: FastMCP, client: GrocyClient) -> None:
     def consume_recipe(
         recipe_id: int | None = None, recipe_name: str = "", servings: float = 1.0
     ) -> dict[str, Any]:
-        """Mark a recipe as cooked and deduct scaled ingredient amounts from stock."""
+        """
+        Mark a recipe as cooked and deduct scaled ingredient amounts from stock.
+
+        Returns:
+            status "success" with recipe_id, recipe_name and consumed: one
+            entry per product taken from stock with product_id, product_name,
+            amount and unit_name (the stock unit). Grocy takes only what is
+            in stock, so a missing ingredient is absent or has less. A
+            warning instead of consumed means: booked, but what was taken
+            could not be read.
+        """
         resolved = resolve_recipe(client, recipe_id, recipe_name)
         if not resolved["ok"]:
             return {
@@ -540,14 +568,40 @@ def register(mcp: FastMCP, client: GrocyClient) -> None:
                 "suggestion": resolved.get("suggestion"),
             }
 
+        recipe_id = int(resolved["id"])
         try:
-            result = client.post(
-                f"/api/recipes/{int(resolved['id'])}/consume", {"servings": servings}
+            recipe = client.get(f"/api/objects/recipes/{recipe_id}")
+            last = client.get(
+                "/api/objects/stock_log", params={"order": "id:desc", "limit": 1}
             )
-            return {"status": "success", "result": result}
+            client.post(f"/api/recipes/{recipe_id}/consume", {"servings": servings})
         except Exception as exc:
             log.error("Failed to consume recipe: %s", exc)
             return {"status": "error", "error": str(exc)}
+
+        result = {
+            "status": "success",
+            "recipe_id": recipe_id,
+            "recipe_name": recipe["name"],
+        }
+        # Grocy answers with nothing; its journal has what this call booked.
+        consumed: dict[int, float] = defaultdict(float)
+        try:
+            for row in client.get(
+                "/api/objects/stock_log",
+                params={
+                    "query[]": [
+                        f"recipe_id={recipe_id}",
+                        f"id>{last[0]['id'] if last else 0}",
+                    ]
+                },
+            ):
+                consumed[row["product_id"]] -= float(row["amount"])
+            return {**result, "consumed": named_amounts(client, consumed)}
+        except httpx.HTTPError as exc:
+            # The booking stands; after an error the caller would book again.
+            warning = f"Booked, do not repeat. What was consumed is not readable: {exc}"
+            return {**result, "warning": warning}
 
     @mcp.tool(annotations=WRITE)
     def create_recipe(

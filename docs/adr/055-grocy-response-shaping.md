@@ -88,3 +88,16 @@ Decided in [Names, IDs and response size](https://github.com/rabefabi/grocy-mcp/
    the same entity, the name is resolved as usual; unless it resolves uniquely
    to that ID, the tool returns the `{error, matches, suggestion}` shape instead
    of letting either side win.
+
+## Amendment 2026-12-27: write tools answer in domain terms
+
+The scope above left action results out as "less noisy". They were raw journal
+rows, a `created_object_id` or nothing, and the agent had to interpret them
+([#46](https://github.com/rabefabi/grocy-mcp/issues/46)).
+
+1. **Never Grocy's raw response.** A write tool returns flat fields: `status`,
+   the product or recipe name next to its ID, amounts in the stock unit with
+   `unit_name`, and the new state when one cheap read gives it (`in_stock` and
+   `opened` after a stock booking).
+2. **Several products** come as a list of `product_id`, `product_name`,
+   `amount`, `unit_name` under a key that says what happened (`consumed`, `added`).

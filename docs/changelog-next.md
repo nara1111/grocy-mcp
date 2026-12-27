@@ -14,6 +14,8 @@ they have an entry: `Added`, `Changed`, `Fixed`, `Removed`, `Internal`.
 
 ### Changed
 
+- Stock bookings, recipes and the meal plan: the tools answer with what they did instead of Grocy's raw response, so the `result` field is gone (#46). `purchase_product`, `open_product` and `transfer_product` name the product and the amount with its unit, the first two also the stock and opened amount afterwards; `consume_recipe` lists what was taken from stock (`consumed`), `add_recipe_missing_to_shopping_list` what was put on the list (`added`), and `create_meal_plan_entry` returns the new entry.
+- Products: `get_products(details=True)` lists the unit conversions that apply to all products once, as `global_unit_conversions`; `unit_conversions` of a product holds only its own (#46).
 - Skills: `grocy-product-management` reminds the user to reset the quick consume and quick open amounts after a stock unit change, because Grocy converts them too (1 g becomes 0.004 jar).
 - Receipt import: `purchase_receipt` puts the note of the matched receipt alias before the receipt note on the stock entry (`organic, 400 g jar · REWE 2026-01-15`) and saves the last price per purchase unit on matched and newly learned aliases. Thanks to @Sinkleberg (#55).
 - Receipt import: weight lines of products stocked in pieces (or another countable unit) book whole pieces, rounded half up and at least 1: 1.27 kg of bananas at 5 per kg book 6 instead of 6.35. `rounded_from` shows the exact amount (#35).
@@ -27,3 +29,4 @@ they have an entry: `Added`, `Changed`, `Fixed`, `Removed`, `Internal`.
 - The log says at start-up which Grocy version the server is connected to, or why Grocy cannot be used (unknown host, connection refused, wrong token) (#28).
 - Standalone setup: the scanner page opens in a browser. Caddy asked for the bearer token on `/scan` too, which a browser cannot send; now the page and its API are limited to `MCP_ALLOWED_IPS` only, `/mcp` still needs the token. Anyone in the allowed networks can book stock there; the README says how to narrow that (#50).
 - Open Food Facts: the search by product name uses the new Open Food Facts search service instead of the old endpoint, which timed out or answered with an error (#27).
+- `consume_product` no longer reports an error after a successful booking when Grocy's new stock cannot be read, which made agents book twice. It answers with a warning, as do the other booking tools (#46).

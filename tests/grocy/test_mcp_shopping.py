@@ -65,7 +65,30 @@ class TestGrocyShoppingMCP:
             added = await call_tool(
                 "add_recipe_missing_to_shopping_list", recipe_id=recipe_id
             )
-            assert added.get("status") == "success", added
+            [unit_name] = {
+                i["unit_name"]
+                for i in (await call_tool("get_recipes", query=recipe_name, details=True))[
+                    0
+                ]["ingredients"]
+            }
+            assert added == {
+                "status": "success",
+                "recipe_id": recipe_id,
+                "recipe_name": recipe_name,
+                "added": [
+                    {
+                        "product_id": product_id,
+                        "product_name": product_name,
+                        "amount": 4.0,
+                        "unit_name": unit_name,
+                    }
+                ],
+            }
+            again = await call_tool(
+                "add_recipe_missing_to_shopping_list", recipe_id=recipe_id
+            )
+            assert again["status"] == "success", again
+            assert again["added"] == []  # the list already covers it
 
             after_items = await call_tool("get_shopping_list")
             new_items = [

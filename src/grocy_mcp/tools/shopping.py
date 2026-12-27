@@ -7,13 +7,17 @@ Manage shopping lists: view, add items, remove items, and integrate with recipes
 from __future__ import annotations
 
 import logging
+from collections import defaultdict
 from typing import TYPE_CHECKING, Any
+
+import httpx
 
 from ..utils.annotations import DESTRUCTIVE, READ_ONLY, WRITE
 from ..utils.resolve import resolution_error, resolve_object
 from ..utils.shape import names_by_id, shape_response
 from ..utils.units import conversion_factors, convert, to_stock_unit
 from .products import _resolve_unit_id
+from .recipes import named_amounts
 
 _SHOPPING_LIST_KEEP = {
     "id",
@@ -245,7 +249,11 @@ def register(mcp: FastMCP, client: GrocyClient) -> None:
                        the same recipe
 
         Returns:
-            Confirmation of what was added to the shopping list
+            status "success" with recipe_id, recipe_name and added: one entry
+            per product put on the list with product_id, product_name, amount
+            and unit_name (the stock unit). Empty when nothing is missing or
+            the list already covers it. A warning instead of added means:
+            done, but what was added could not be read.
         """
         resolved_recipe = resolve_object(
             client,
@@ -259,12 +267,36 @@ def register(mcp: FastMCP, client: GrocyClient) -> None:
             return resolution_error(resolved_recipe)
         recipe_id = int(resolved_recipe["id"])
 
+        def listed() -> dict[Any, float]:
+            amounts: dict[Any, float] = defaultdict(float)
+            for item in client.get("/api/objects/shopping_list"):
+                amounts[item.get("product_id")] += float(item.get("amount") or 0)
+            return amounts
+
         try:
-            result = client.post(
+            recipe = client.get(f"/api/objects/recipes/{recipe_id}")
+            before = listed()
+            client.post(
                 f"/api/recipes/{recipe_id}/add-not-fulfilled-products-to-shoppinglist",
                 {},
             )
-            return {"status": "success", "result": result}
         except Exception as e:
             log.error("Failed to add recipe to shopping list: %s", e)
             return {"status": "error", "error": str(e)}
+        result = {
+            "status": "success",
+            "recipe_id": recipe_id,
+            "recipe_name": recipe["name"],
+        }
+        try:
+            # Grocy answers with nothing; what it added is the difference.
+            added = {
+                product_id: amount - before[product_id]
+                for product_id, amount in listed().items()
+                if product_id is not None and amount > before[product_id]
+            }
+            return {**result, "added": named_amounts(client, added)}
+        except httpx.HTTPError as e:
+            # The items are on the list; after an error the caller would repeat the call.
+            warning = f"Added, do not repeat. What was added is not readable: {e}"
+            return {**result, "warning": warning}

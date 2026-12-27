@@ -158,7 +158,15 @@ class TestGrocyStockMCP:
             before_opened = _total_opened(before_rows, product_id)
 
             opened = await call_tool("open_product", product_id=product_id, amount=1.0)
-            assert opened.get("status") == "success", opened
+            assert opened == {
+                "status": "success",
+                "product_id": product_id,
+                "product_name": product_name,
+                "amount": 1.0,
+                "unit_name": purchase["unit_name"],
+                "in_stock": 2.0,
+                "opened": 1.0,
+            }
 
             after_rows = (await call_tool("get_stock"))["items"]
             after_opened = _total_opened(after_rows, product_id)
@@ -167,6 +175,103 @@ class TestGrocyStockMCP:
         finally:
             if product_id is not None:
                 api_delete(f"/api/objects/products/{product_id}")
+
+
+    @pytest.mark.asyncio
+    async def test_purchase_and_transfer_return_the_booking(
+        self,
+        call_tool,
+        api_get,
+        api_delete,
+        create_product_api,
+        default_qu_id,
+        name_factory,
+    ):
+        locations = api_get("/api/objects/locations")
+        if len(locations) < 2:
+            pytest.skip("Two storage locations required; seed data required")
+        main, other = locations[0], locations[1]
+        product = create_product_api(name_factory("booking"))
+        product_id = int(product["id"])
+        booking = {
+            "status": "success",
+            "product_id": product_id,
+            "product_name": product["name"],
+            "unit_name": api_get(f"/api/objects/quantity_units/{default_qu_id}")["name"],
+        }
+        try:
+            await call_tool("purchase_product", product_id=product_id, amount=1.0)
+            # Without a location Grocy uses the product's default one.
+            purchase = await call_tool(
+                "purchase_product",
+                product_id=product_id,
+                amount=2.0,
+                best_before_date="2099-05-01",
+            )
+            assert purchase == {
+                **booking,
+                "amount": 2.0,
+                "in_stock": 3.0,
+                "opened": 0.0,
+                "best_before_date": "2099-05-01",
+                "location_id": int(main["id"]),
+                "location_name": main["name"],
+            }
+
+            transfer = await call_tool(
+                "transfer_product",
+                product_id=product_id,
+                amount=2.0,
+                from_location=main["name"],
+                to_location=int(other["id"]),
+            )
+            assert transfer == {
+                **booking,
+                "amount": 2.0,
+                "from_location_id": int(main["id"]),
+                "from_location_name": main["name"],
+                "to_location_id": int(other["id"]),
+                "to_location_name": other["name"],
+            }
+            rows = (await call_tool("get_stock", product_id=product_id))["items"]
+            assert {r["location_name"]: r["amount"] for r in rows} == {
+                main["name"]: 1.0,
+                other["name"]: 2.0,
+            }
+        finally:
+            api_delete(f"/api/objects/products/{product_id}")
+
+
+    @pytest.mark.asyncio
+    async def test_purchase_reports_what_grocy_booked(
+        self, call_tool, api_post, api_put, api_delete, create_product_api, name_factory
+    ):
+        product_id = int(create_product_api(name_factory("tare"))["id"])
+        location_id = int(
+            api_post("/api/objects/locations", {"name": name_factory("gone")})[
+                "created_object_id"
+            ]
+        )
+        try:
+            # Tare weight: the amount given is the gross weight on the scale.
+            api_put(
+                f"/api/objects/products/{product_id}",
+                {
+                    "enable_tare_weight_handling": 1,
+                    "tare_weight": 100,
+                    "location_id": location_id,
+                },
+            )
+            api_delete(f"/api/objects/locations/{location_id}")
+            purchase = await call_tool(
+                "purchase_product", product_id=product_id, amount=600
+            )
+            assert purchase["status"] == "success", purchase
+            assert purchase["amount"] == purchase["in_stock"] == 500
+            assert purchase["location_id"] == location_id
+            assert purchase["location_name"] is None  # deleted in Grocy
+        finally:
+            api_delete(f"/api/objects/products/{product_id}")
 
 
 class TestGetStockFilters:

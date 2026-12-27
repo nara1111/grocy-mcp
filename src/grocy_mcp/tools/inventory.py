@@ -11,6 +11,7 @@ import logging
 from datetime import date, timedelta
 from typing import TYPE_CHECKING, Any, Literal
 
+import httpx
 from pydantic import BaseModel, Field
 
 from ..utils.annotations import READ_ONLY, WRITE
@@ -349,6 +350,28 @@ def set_stock_amounts(
     }
 
 
+def _booking_result(
+    client: GrocyClient, booked: dict[str, Any], **stock_fields: str
+) -> dict[str, Any]:
+    """``booked`` plus the product's name, unit and stock now (field=Grocy's field).
+
+    The booking stands even when this read fails. That only gives a warning:
+    after an error the caller would book again.
+    """
+    try:
+        details = client.get(f"/api/stock/products/{booked['product_id']}")
+    except httpx.HTTPError as e:
+        warning = f"Booked, do not repeat. New stock not readable: {e}"
+        return {"status": "success", **booked, "warning": warning}
+    return {
+        "status": "success",
+        **booked,
+        "product_name": details["product"]["name"],
+        "unit_name": (details.get("quantity_unit_stock") or {}).get("name"),
+        **{k: float(details.get(field) or 0) for k, field in stock_fields.items()},
+    }
+
+
 def register(mcp: FastMCP, client: GrocyClient) -> None:
     """Register inventory management tools."""
 
@@ -479,9 +502,14 @@ def register(mcp: FastMCP, client: GrocyClient) -> None:
                         that does not exist yet is created.
 
         Returns:
-            status and result (Grocy's booking log). With store_name also
-            store ({id, name}) and store_created (true if this call created
-            the store).
+            status "success" with product_id, product_name, amount (booked)
+            and unit_name (the stock unit), best_before_date, location_id
+            and location_name of the new stock entry, in_stock and opened
+            (the product's stock afterwards and how much of it is opened,
+            all locations). With store_name also store ({id, name}) and
+            store_created (true if this call created the store). A warning
+            instead of the stock means: booked, but Grocy's new stock could
+            not be read.
         """
         resolved_product = resolve_object(
             client,
@@ -519,19 +547,29 @@ def register(mcp: FastMCP, client: GrocyClient) -> None:
         if note:
             body["note"] = note
 
+        location_names = names_by_id(client.get("/api/objects/locations"))
         try:
             store = resolve_or_create_store(client, store_name) if store_name.strip() else None
             if store is not None:
                 body["shopping_location_id"] = store["id"]
-            result = client.post(f"/api/stock/products/{product_id}/add", body)
-            response: dict[str, Any] = {"status": "success", "result": result}
-            if store is not None:
-                response["store"] = {"id": store["id"], "name": store["name"]}
-                response["store_created"] = store["created"]
-            return response
+            log_rows = client.post(f"/api/stock/products/{product_id}/add", body)
         except Exception as e:
             log.error("Failed to purchase product %s: %s", product_id, e)
             return {"status": "error", "error": str(e)}
+        booked = {
+            "product_id": product_id,
+            "product_name": resolved_product["name"],
+            "amount": round(sum(float(r["amount"]) for r in log_rows), 6),
+            "best_before_date": log_rows[0].get("best_before_date"),
+            "location_id": log_rows[0].get("location_id"),
+            "location_name": location_names.get(log_rows[0].get("location_id")),
+        }
+        if store is not None:
+            booked["store"] = {"id": store["id"], "name": store["name"]}
+            booked["store_created"] = store["created"]
+        return _booking_result(
+            client, booked, in_stock="stock_amount", opened="stock_amount_opened"
+        )
 
     @mcp.tool(annotations=WRITE)
     def consume_product(
@@ -558,7 +596,8 @@ def register(mcp: FastMCP, client: GrocyClient) -> None:
             status "success" with product_id, product_name, amount (consumed,
             in the stock unit), unit_name, spoiled, remaining (the product's
             stock afterwards, all locations) and transaction_id (to undo the
-            booking in Grocy).
+            booking in Grocy). A warning instead of remaining means: booked,
+            but Grocy's new stock could not be read.
         """
         resolved_product = resolve_object(
             client,
@@ -580,20 +619,17 @@ def register(mcp: FastMCP, client: GrocyClient) -> None:
         except Exception as e:
             log.error("Failed to consume product %s: %s", product_id, e)
             return {"status": "error", "error": str(e)}
-        details = client.get(f"/api/stock/products/{product_id}")
         rows = log_rows if isinstance(log_rows, list) else []
-        return {
-            "status": "success",
+        booked = {
             "product_id": product_id,
-            "product_name": details["product"]["name"],
+            "product_name": resolved_product["name"],
             "amount": round(-sum(float(r.get("amount") or 0) for r in rows), 6) or amount,
-            "unit_name": (details.get("quantity_unit_stock") or {}).get("name"),
             "spoiled": spoiled,
-            "remaining": float(details.get("stock_amount") or 0),
             "transaction_id": next(
                 (r.get("transaction_id") for r in rows if r.get("transaction_id")), None
             ),
         }
+        return _booking_result(client, booked, remaining="stock_amount")
 
     @mcp.tool(annotations=WRITE)
     def open_product(
@@ -615,7 +651,11 @@ def register(mcp: FastMCP, client: GrocyClient) -> None:
             amount: Quantity opened (default 1)
 
         Returns:
-            Confirmation with product name and new opened/unopened amounts
+            status "success" with product_id, product_name, amount (newly
+            opened) and unit_name (the stock unit), in_stock and opened (the
+            product's stock afterwards and how much of it is opened, all
+            locations). A warning instead of the stock means: booked, but
+            Grocy's new stock could not be read.
         """
         resolved_product = resolve_object(
             client,
@@ -633,11 +673,18 @@ def register(mcp: FastMCP, client: GrocyClient) -> None:
         body = {"amount": amount}
 
         try:
-            result = client.post(f"/api/stock/products/{product_id}/open", body)
-            return {"status": "success", "result": result}
+            client.post(f"/api/stock/products/{product_id}/open", body)
         except Exception as e:
             log.error("Failed to open product %s: %s", product_id, e)
             return {"status": "error", "error": str(e)}
+        booked = {
+            "product_id": product_id,
+            "product_name": resolved_product["name"],
+            "amount": amount,
+        }
+        return _booking_result(
+            client, booked, in_stock="stock_amount", opened="stock_amount_opened"
+        )
 
     @mcp.tool(annotations=WRITE)
     def transfer_product(
@@ -662,7 +709,9 @@ def register(mcp: FastMCP, client: GrocyClient) -> None:
             to_location: Target location name or ID
 
         Returns:
-            Confirmation with product, amount, and locations
+            status "success" with product_id, product_name, amount (moved)
+            and unit_name (the stock unit), from_location_id,
+            from_location_name, to_location_id and to_location_name.
         """
         resolved_product = resolve_object(
             client,
@@ -725,13 +774,25 @@ def register(mcp: FastMCP, client: GrocyClient) -> None:
             "location_id_from": from_loc_id,
             "location_id_to": to_loc_id,
         }
+        details = client.get(f"/api/stock/products/{product_id}")
 
         try:
-            result = client.post(f"/api/stock/products/{product_id}/transfer", body)
-            return {"status": "success", "result": result}
+            client.post(f"/api/stock/products/{product_id}/transfer", body)
         except Exception as e:
             log.error("Failed to transfer product %s: %s", product_id, e)
             return {"status": "error", "error": str(e)}
+        location_names = names_by_id(locations)
+        return {
+            "status": "success",
+            "product_id": product_id,
+            "product_name": details["product"]["name"],
+            "amount": amount,
+            "unit_name": (details.get("quantity_unit_stock") or {}).get("name"),
+            "from_location_id": from_loc_id,
+            "from_location_name": location_names.get(from_loc_id),
+            "to_location_id": to_loc_id,
+            "to_location_name": location_names.get(to_loc_id),
+        }
 
     @mcp.tool(annotations=WRITE)
     def set_stock_amount(
