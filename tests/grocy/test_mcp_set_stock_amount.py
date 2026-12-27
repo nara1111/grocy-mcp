@@ -21,7 +21,14 @@ def two_locations(api_get) -> tuple[dict[str, Any], dict[str, Any]]:
 class TestSetStockAmount:
     @pytest.mark.asyncio
     async def test_changes_only_the_counted_location(
-        self, call_tool, api_get, api_delete, create_product_api, name_factory, two_locations
+        self,
+        call_tool,
+        client,
+        api_get,
+        api_delete,
+        create_product_api,
+        name_factory,
+        two_locations,
     ):
         counted, other = two_locations
         product_name = name_factory("inventory")
@@ -49,6 +56,15 @@ class TestSetStockAmount:
                 int(counted["id"]): 1.0,
                 int(other["id"]): 2.0,
             }
+            # The journal shows a correction, not consumption, and can undo it.
+            journal = {"query[]": [f"product_id={product_id}", "amount<0"]}
+            [booking] = api_get("/api/objects/stock_log", params=journal)
+            assert booking["transaction_type"] == "inventory-correction"
+            assert booking["amount"] == -2.0
+            assert booking["location_id"] == int(counted["id"])
+            undo = client.post(f"/api/stock/transactions/{booking['transaction_id']}/undo")
+            assert undo.is_success, undo.text
+            assert _amounts(api_get, product_id)[int(counted["id"])] == 3.0
 
             higher = await call_tool(
                 "set_stock_amount",
