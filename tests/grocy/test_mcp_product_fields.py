@@ -59,6 +59,8 @@ async def test_update_product_stock_fields(
             default_consume_location_name=locations[1]["name"],
             default_best_before_days_after_open=60,
             default_best_before_days=730,
+            quick_consume_amount=0.5,
+            quick_open_amount=2,
         )
         assert result["status"] == "success", result
         assert "warnings" not in result
@@ -71,6 +73,26 @@ async def test_update_product_stock_fields(
         assert int(updated["move_on_open"]) == 1
         assert updated["default_consume_location_id"] == int(locations[1]["id"])
         assert updated["default_best_before_days_after_open"] == 60
+
+        # The result and get_products(details=True) show them, the listing does not.
+        fields = {
+            "move_on_open": True,
+            "default_consume_location_id": int(locations[1]["id"]),
+            "default_consume_location_name": locations[1]["name"],
+            "default_best_before_days_after_open": 60,
+            "quick_consume_amount": 0.5,
+            "quick_open_amount": 2,
+        }
+        assert fields.items() <= result["product"].items(), result
+        found = await call_tool("get_products", query=product["name"], details=True)
+        assert fields.items() <= found["items"][0].items(), found
+        found = await call_tool("get_products", query=product["name"])
+        assert not fields.keys() & found["items"][0].keys(), found
+
+        zero = await call_tool(
+            "update_product", product_id=int(product["id"]), quick_open_amount=0
+        )
+        assert zero["status"] == "error", zero
 
         for flag in (False, True):
             result = await call_tool(
