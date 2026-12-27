@@ -21,3 +21,5 @@ they have an entry: `Added`, `Changed`, `Fixed`, `Removed`, `Internal`.
 ### Fixed
 
 - Receipt import: a line resolved to a parent product without own stock gets an `issue` with the parent's children as `candidates`, instead of failing in Grocy after half of the receipt is booked. A line of an inactive product gets an `issue` too (#40).
+- Add-on: `/health` answers 200 while Grocy is down, with `"grocy": "unreachable"` in the body, so the Home Assistant watchdog no longer restarts the add-on for it. The check of Grocy takes at most 5 s and no longer holds up other requests (#29).
+- The log says at start-up which Grocy version the server is connected to, or why Grocy cannot be used (unknown host, connection refused, wrong token) (#28).

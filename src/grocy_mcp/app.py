@@ -85,7 +85,7 @@ def create_app() -> FastMCP:
 
     client = GrocyClient()
     register_all(mcp, client)
-    health.register(mcp, client)
+    health.register(mcp)
     scan_sessions.register(mcp, client)
     document_uploads.register(mcp)
     guard_tools(mcp)
