@@ -533,7 +533,7 @@ class TestGetProductsDetails:
 class TestConsumeRecipe:
     @pytest.mark.asyncio
     async def test_returns_what_was_taken_from_stock(
-        self, call_tool, api_delete, create_product_api, name_factory
+        self, call_tool, api_put, api_delete, create_product_api, name_factory
     ):
         rice, beans, corn = (
             create_product_api(name_factory(n)) for n in ("rice", "beans", "corn")
@@ -544,12 +544,14 @@ class TestConsumeRecipe:
             created = await call_tool(
                 "create_recipe",
                 name=recipe_name,
-                servings=1,
+                servings=2,
                 ingredients=[
-                    {"product_id": int(p["id"]), "amount": 2} for p in (rice, beans, corn)
+                    {"product_id": int(p["id"]), "amount": 1} for p in (rice, beans, corn)
                 ],
             )
             recipe_id = int(created["recipe_id"])
+            # Written for 2 servings, set to 4 in Grocy: it books twice the amounts.
+            api_put(f"/api/objects/recipes/{recipe_id}", {"desired_servings": 4})
             for product, amount in ((rice, 3), (rice, 1), (beans, 1)):
                 await call_tool(
                     "purchase_product", product_id=int(product["id"]), amount=amount
@@ -559,6 +561,7 @@ class TestConsumeRecipe:
             assert cooked["status"] == "success", cooked
             assert cooked["recipe_id"] == recipe_id
             assert cooked["recipe_name"] == recipe_name
+            assert cooked["servings"] == 4
             assert all(c["unit_name"] for c in cooked["consumed"])
             # Only 1 of 2 beans and no corn were there.
             assert {c["product_name"]: c["amount"] for c in cooked["consumed"]} == {

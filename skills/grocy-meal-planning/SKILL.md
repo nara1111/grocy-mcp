@@ -39,7 +39,7 @@ Load the **grocy-household-profile** skill for: dietary settings and any custom 
 
 ### After Cooking
 
-- `consume_recipe(recipe_name=..., recipe_id=..., servings=...)` — book a cooked recipe out of stock: Grocy deducts every ingredient, scaled to `servings`. Use it when the user says they cooked a recipe; don't call `consume_product` per ingredient.
+- `consume_recipe(recipe_name=..., recipe_id=...)` — book a cooked recipe out of stock: Grocy deducts every ingredient for the recipe's own servings (`desired_servings` in `get_recipes`). Use it when the user says they cooked a recipe; for another number of servings see "Recipe Was Cooked".
 
 ## Workflow: View Meal Plan
 
@@ -103,10 +103,13 @@ Agent: create_meal_plan_entry(recipe_name="Pasta Carbonara", day="2024-04-15", m
 
 ```
 User: "We had the curry tonight, all 4 servings"
-Agent: consume_recipe(recipe_name="Chicken Curry", servings=4)
+Agent: get_recipes(query="Chicken Curry")            → desired_servings: 4, as cooked
+       consume_recipe(recipe_name="Chicken Curry")
 ```
 
-Ask for the servings if the user doesn't say; the meal plan entry's servings are a good default. Grocy books out only what is in stock; `consumed` in the result shows what was taken. Tell the user what was missing.
+Grocy books out only what is in stock; `consumed` in the result shows what was taken. Tell the user what was missing.
+
+If the user doesn't say how many servings, ask; the meal plan entry's `recipe_servings` is a good default. If the user cooked another number of servings than the recipe's `desired_servings`, don't call `consume_recipe`: scale the ingredients from `get_recipes(query=..., details=True)` (`stock_amount` if given, else `amount`; both are for `base_servings`) and book each with `consume_product`, except those with `stock_amount` 0.
 
 ## Workflow: Modify Plan
 
@@ -165,7 +168,7 @@ A typical weekly planning session:
 | "Plan dinner for Monday" | `create_meal_plan_entry(day="2024-04-15", meal_type="Dinner", ...)` |
 | "Remove Tuesday lunch" | Find entry → `delete_meal_plan_entry(meal_plan_id=...)` |
 | "Plan meals for the week" | Interactive workflow: suggest → confirm → create |
-| "We cooked [recipe]" | `consume_recipe(recipe_name="...", servings=...)` |
+| "We cooked [recipe]" | Compare the servings (see "Recipe Was Cooked") → `consume_recipe(recipe_name="...")` or `consume_product` per ingredient |
 
 ## Date Handling
 
