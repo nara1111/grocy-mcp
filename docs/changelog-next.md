@@ -24,3 +24,4 @@ they have an entry: `Added`, `Changed`, `Fixed`, `Removed`, `Internal`.
 - Add-on: `/health` answers 200 while Grocy is down, with `"grocy": "unreachable"` in the body, so the Home Assistant watchdog no longer restarts the add-on for it. The check of Grocy takes at most 5 s and no longer holds up other requests (#29).
 - The log says at start-up which Grocy version the server is connected to, or why Grocy cannot be used (unknown host, connection refused, wrong token) (#28).
 - Standalone setup: the scanner page opens in a browser. Caddy asked for the bearer token on `/scan` too, which a browser cannot send; now the page and its API are limited to `MCP_ALLOWED_IPS` only, `/mcp` still needs the token. Anyone in the allowed networks can book stock there; the README says how to narrow that (#50).
+- Open Food Facts: the search by product name uses the new Open Food Facts search service instead of the old endpoint, which timed out or answered with an error (#27).

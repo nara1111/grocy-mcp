@@ -33,8 +33,9 @@ def lookup(monkeypatch):
 
     def fake_request(url: str, params: dict | None = None, timeout: int = 10):
         calls.append(url)
-        if "search" in url:
-            return _Response({"products": [product]}), None
+        if url == openfoodfacts.OFF_SEARCH_URL:
+            # The search service has brands as a list of taxonomy ids.
+            return _Response({"hits": [{**product, "brands": ["xx:Example Farm"]}]}), None
         return _Response({"status": 1, "product": product}), None
 
     monkeypatch.setattr(openfoodfacts, "_make_request_with_retry", fake_request)
@@ -73,6 +74,28 @@ async def test_search_results_carry_brand_and_package_size(lookup) -> None:
 
     first = result["products"][0]
     assert {k: first[k] for k in PACKAGE} == PACKAGE
+    assert first["barcode"] == "4006381333931"
+    assert first["calories_per_100g"] == 46
+
+
+@pytest.mark.asyncio
+async def test_search_sends_plain_words_and_reports_no_results(lookup, monkeypatch) -> None:
+    """Query syntax in a product name (an open bracket, a colon) would be answered with HTTP 400."""
+    call, _ = lookup
+    sent: list[dict[str, Any]] = []
+
+    def no_hits(url: str, params: dict[str, Any]):
+        sent.append(params)
+        return _Response({"hits": [], "count": 0}), None
+
+    monkeypatch.setattr(openfoodfacts, "_make_request_with_retry", no_hits)
+    result = await call(query="Ben's 'Crème: brûlée (100 g AND 1/2")
+
+    assert result["status"] == "no_results"
+    assert sent[0]["q"].split() == ["ben's", "crème", "brûlée", "100", "g", "and", "1", "2"]
+
+    assert "must be provided" in (await call(query="???"))["error"]
+    assert len(sent) == 1
 
 
 @pytest.mark.asyncio
