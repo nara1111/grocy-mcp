@@ -1,6 +1,7 @@
 # Caddy in front of the Grocy MCP server (docker-compose.grocy-mcp-standalone.yml).
 # The MCP server has no authentication of its own; Caddy adds TLS, a bearer
-# token check and a restriction to private networks.
+# token check and a restriction to private networks. The scanner page has the
+# network restriction only: a browser cannot send the token.
 {
 	# Only HTTPS is published; no HTTP-to-HTTPS redirect listener on port 80.
 	auto_https disable_redirects
@@ -15,7 +16,17 @@
 		@outside not remote_ip {$MCP_ALLOWED_IPS:private_ranges}
 		respond @outside 403
 
-		@unauthorized not header Authorization "Bearer {$MCP_BEARER_TOKEN}"
+		# The page needs no token, so refuse what other websites send through a visitor's browser.
+		@cross_site {
+			not method GET
+			header Sec-Fetch-Site cross-site
+		}
+		respond @cross_site 403
+
+		@unauthorized {
+			not path /scan /scan/*
+			not header Authorization "Bearer {$MCP_BEARER_TOKEN}"
+		}
 		respond @unauthorized 401
 
 		reverse_proxy grocy-mcp:8001
