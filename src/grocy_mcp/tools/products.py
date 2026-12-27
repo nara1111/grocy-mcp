@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import math
 from typing import TYPE_CHECKING, Any
 
 import httpx
@@ -127,9 +128,11 @@ def _upsert_conversion(
     to_qu_id: int,
     factor: float,
     product_id: int | None,
+    overwrite: bool = True,
 ) -> dict[str, Any]:
     """Create a conversion, or replace the factor of the one for the same units.
 
+    Without ``overwrite`` only Grocy's 1:1 placeholder (ADR-057) is replaced.
     Grocy keeps the inverse conversion in step on create and update.
     """
     params = {"query[]": f"product_id={product_id}"} if product_id is not None else None
@@ -153,13 +156,26 @@ def _upsert_conversion(
     if existing is None:
         created = client.post("/api/objects/quantity_unit_conversions", payload)
         return {"status": "success", "conversion": created}
+    conversion = {"id": int(existing["id"]), "product_id": product_id, **payload}
+    current = float(existing["factor"])
+    if math.isclose(current, factor):  # Grocy keeps 14 digits of 1/3
+        return {"status": "unchanged", "conversion": conversion}
+    if not overwrite and (product_id is None or current != 1):
+        return {
+            "status": "exists",
+            "conversion": {**conversion, "factor": existing["factor"]},
+            "suggestion": (
+                f"Nothing changed. Ask the user whether {current:g} or {factor:g} is "
+                "right; overwrite=True replaces the factor"
+            ),
+        }
     client.put(
         f"/api/objects/quantity_unit_conversions/{int(existing['id'])}",
         {"factor": factor},
     )
     return {
         "status": "updated",
-        "conversion": {"id": int(existing["id"]), "product_id": product_id, **payload},
+        "conversion": conversion,
         "previous_factor": existing["factor"],
     }
 
@@ -734,6 +750,7 @@ def register(mcp: FastMCP, client: GrocyClient) -> None:
         to_qu_id: int | None = None,
         product_name: str = "",
         product_id: int | None = None,
+        overwrite: bool = False,
     ) -> dict[str, Any]:
         """
         Create or correct a quantity-unit conversion: 1 from unit = factor to units.
@@ -746,14 +763,17 @@ def register(mcp: FastMCP, client: GrocyClient) -> None:
         factor=6, product_name="Bananas".
 
         If the product (or, without a product, the global table) already
-        has a conversion between these units, its factor is replaced. This
-        corrects the 1:1 conversion Grocy creates for a product whose
-        purchase or consume unit differs from its stock unit. Grocy keeps
+        has a conversion between these units with another factor, nothing
+        changes unless overwrite=True; ask the user first. The 1:1
+        conversion Grocy creates for a product whose purchase or consume
+        unit differs from its stock unit is always replaced. Grocy keeps
         the inverse conversion in step.
 
         Returns:
-            status "success" with Grocy's create response, or status
-            "updated" with the conversion and its previous_factor.
+            status "success" with Grocy's create response; "updated" with
+            the conversion and its previous_factor; "exists" with the
+            unchanged conversion and its current factor; or "unchanged"
+            when it already has this factor.
         """
         resolved_units: list[int] = []
         for end, unit_name, unit_id in (
@@ -780,6 +800,7 @@ def register(mcp: FastMCP, client: GrocyClient) -> None:
                 resolved_units[1],
                 factor,
                 int_or_none(resolved_product["id"]),
+                overwrite,
             )
         except Exception as exc:
             log.error("Failed to create conversion: %s", exc)
