@@ -25,6 +25,7 @@ from ..utils.resolve import (
 )
 from ..utils.shape import names_by_id
 from ..utils.stores import find_store
+from ..utils.units import conversion_factors, convert
 from .lookups import shape_product
 
 if TYPE_CHECKING:
@@ -432,6 +433,8 @@ def register(mcp: FastMCP, client: GrocyClient) -> None:
         default_consume_location_name: str | None = None,
         default_consume_location_id: int | None = None,
         default_best_before_days_after_open: int | None = None,
+        quick_consume_amount: float | None = None,
+        quick_open_amount: float | None = None,
         qu_id_stock: int | None = None,
         qu_id_purchase: int | None = None,
         qu_id_consume: int | None = None,
@@ -452,7 +455,9 @@ def register(mcp: FastMCP, client: GrocyClient) -> None:
         units that were the old stock unit follow the new one unless given.
         Grocy keeps stock amounts as numbers, so a product that was ever in
         stock also needs a conversion between the old and the new stock unit
-        (e.g. 1 jar = 300 g, create_quantity_unit_conversion) first.
+        (e.g. 1 jar = 300 g, create_quantity_unit_conversion) first. With the
+        stock unit, min_stock_amount is converted and the quick amounts are
+        set to 1, unless given.
 
         Args:
             parent_product_name: Parent product; its name must match exactly
@@ -471,6 +476,9 @@ def register(mcp: FastMCP, client: GrocyClient) -> None:
             default_consume_location_id: The same by ID.
             default_best_before_days_after_open: Days the product keeps once
                 opened; 0 leaves the best-before date unchanged on opening.
+            quick_consume_amount: Amount in the stock unit that the quick
+                consume button in Grocy's stock overview books.
+            quick_open_amount: The same for the quick open button.
             purchase_to_stock_factor: Stock units in one purchase unit, e.g.
                 250 for a 250 g pack when stocked in g; sets or corrects the
                 product's conversion. Needs a purchase unit other than the
@@ -478,8 +486,12 @@ def register(mcp: FastMCP, client: GrocyClient) -> None:
 
         Returns:
             status "success" with the updated product, shaped like an entry
-            of get_products (names next to IDs). warnings lists each unit
-            Grocy converts 1:1 to the stock unit after a unit change.
+            of get_products(details=True) without conversions and barcodes.
+            After a stock unit change, adjusted holds the old and new value
+            of min_stock_amount and the quick amounts that were changed
+            without being given. warnings lists each unit Grocy converts 1:1 to the stock
+            unit after a unit change, and a min_stock_amount that could not
+            be converted.
         """
         payload: dict[str, Any] = {}
 
@@ -515,6 +527,14 @@ def register(mcp: FastMCP, client: GrocyClient) -> None:
             payload["default_best_before_days_after_open"] = int(
                 default_best_before_days_after_open
             )
+        for key, amount in (
+            ("quick_consume_amount", quick_consume_amount),
+            ("quick_open_amount", quick_open_amount),
+        ):
+            if amount is not None:
+                if amount <= 0:
+                    return {"status": "error", "error": f"{key} must be greater than 0"}
+                payload[key] = amount
 
         resolved = _resolve_product(
             client, parent_product_name, parent_product_id, entity_label="parent product"
@@ -550,6 +570,8 @@ def register(mcp: FastMCP, client: GrocyClient) -> None:
             if resolved["id"] is not None:
                 new_units[key] = int(resolved["id"])
 
+        warnings: list[str] = []
+        adjusted: dict[str, dict[str, Any]] = {}
         unit_names: dict[Any, Any] = {}
         old_stock_unit: int | None = None
         stock_unit: int | None = None
@@ -587,6 +609,40 @@ def register(mcp: FastMCP, client: GrocyClient) -> None:
                     "status": "error",
                     "error": "purchase_to_stock_factor needs a purchase unit other than the stock unit",
                 }
+            if purchase_to_stock_factor is not None:
+                # Before the unit changes, so that amounts are converted with it.
+                _upsert_conversion(
+                    client, purchase_unit, stock_unit, purchase_to_stock_factor, int(product_id)
+                )
+            if stock_unit != old_stock_unit:
+                for key in ("quick_consume_amount", "quick_open_amount"):
+                    if key not in payload:
+                        payload[key] = 1
+                        if float(product[key]) != 1:
+                            adjusted[key] = {"old": product[key], "new": 1}
+                minimum = float(product["min_stock_amount"])
+                if minimum > 0 and min_stock_amount is None:
+                    # Grocy converts every other amount, but not this one.
+                    converted = convert(
+                        conversion_factors(client, int(product_id)),
+                        int(product_id),
+                        minimum,
+                        old_stock_unit,
+                        stock_unit,
+                    )
+                    if converted is None:
+                        old, new = unit_names.get(old_stock_unit), unit_names.get(stock_unit)
+                        warnings.append(
+                            f"min_stock_amount is still {minimum:g}, which now means "
+                            f"{minimum:g} {new} instead of {minimum:g} {old}: there is "
+                            "no real conversion between them. Set it with min_stock_amount."
+                        )
+                    else:
+                        payload["min_stock_amount"] = round(converted, 6)
+                        adjusted["min_stock_amount"] = {
+                            "old": product["min_stock_amount"],
+                            "new": payload["min_stock_amount"],
+                        }
             payload.update(
                 {
                     key: unit
@@ -602,6 +658,13 @@ def register(mcp: FastMCP, client: GrocyClient) -> None:
                 "suggestion": "Provide at least one product field",
             }
 
+        # Grocy converts these three along with the stock unit, even when the
+        # same request sets them, so they follow in a second one.
+        after_unit_change = {
+            key: payload.pop(key)
+            for key in ("quick_consume_amount", "quick_open_amount", "calories")
+            if "qu_id_stock" in payload and key in payload
+        }
         if payload:
             try:
                 client.put(f"/api/objects/products/{product_id}", payload)
@@ -631,15 +694,11 @@ def register(mcp: FastMCP, client: GrocyClient) -> None:
                         "then change the unit again"
                     ),
                 }
-        warnings: list[str] = []
-        if purchase_to_stock_factor is not None:
-            assert stock_unit is not None and purchase_unit is not None
-            _upsert_conversion(
-                client, purchase_unit, stock_unit, purchase_to_stock_factor, int(product_id)
-            )
+        if after_unit_change:
+            client.put(f"/api/objects/products/{product_id}", after_unit_change)
         if any(key.startswith("qu_id_") for key in payload):
             assert stock_unit is not None
-            warnings = _placeholder_warnings(
+            warnings += _placeholder_warnings(
                 client,
                 int(product_id),
                 stock_unit,
@@ -650,6 +709,8 @@ def register(mcp: FastMCP, client: GrocyClient) -> None:
             "status": "success",
             "product": shape_product(client, int(product_id)),
         }
+        if adjusted:
+            result["adjusted"] = adjusted
         if warnings:
             result["warnings"] = warnings
         return result

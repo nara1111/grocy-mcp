@@ -35,6 +35,14 @@ _PRODUCT_KEEP = {
     "parent_product_id",
 }
 
+# Fields only details show, to keep the listing small.
+_PRODUCT_DETAILS_KEEP = _PRODUCT_KEEP | {
+    "move_on_open",
+    "default_consume_location_id",
+    "default_best_before_days_after_open",
+    "quick_consume_amount",
+    "quick_open_amount",
+}
 
 _CONVERSION_KEEP = {"id", "product_id", "from_qu_id", "to_qu_id", "factor"}
 
@@ -50,6 +58,8 @@ def _add_names(
 ) -> dict[Any, str | None]:
     """Add location, product group, parent and unit names next to their IDs.
 
+    Works for products shaped with or without the detail fields.
+
     Returns the unit names by ID for further shaping.
     """
     product_names = names_by_id(all_products)
@@ -61,6 +71,11 @@ def _add_names(
             int(product["treat_opened_as_out_of_stock"])
         )
         product["location_name"] = location_names.get(product.get("location_id"))
+        if "move_on_open" in product:
+            product["move_on_open"] = bool(int(product["move_on_open"]))
+            product["default_consume_location_name"] = location_names.get(
+                product["default_consume_location_id"]
+            )
         product["product_group_name"] = group_names.get(
             product.get("product_group_id")
         )
@@ -75,10 +90,10 @@ def _add_names(
 
 
 def shape_product(client: GrocyClient, product_id: int) -> dict[str, Any]:
-    """One product shaped like an entry of get_products (without details)."""
+    """One product shaped like get_products(details=True), without the lists."""
     all_products = client.get("/api/objects/products")
     shaped = shape_response(
-        [p for p in all_products if int(p["id"]) == product_id], _PRODUCT_KEEP
+        [p for p in all_products if int(p["id"]) == product_id], _PRODUCT_DETAILS_KEEP
     )
     _add_names(client, shaped, all_products)
     return shaped[0]
@@ -104,9 +119,10 @@ def register(mcp: FastMCP, client: GrocyClient) -> None:
         Args:
             query: Search term to filter products by name (case-insensitive).
                    Leave empty to list all products.
-            details: Also return each product's unit conversions and
-                     barcodes. Narrow the query first; details for every
-                     product make a large response.
+            details: Also return each product's unit conversions, barcodes
+                     and its settings for opening and quick amounts. Narrow
+                     the query first; details for every product make a large
+                     response.
             barcode: Exact barcode (an EAN or any other barcode text, matched
                      trimmed, with whitespace collapsed and ignoring case).
                      Returns the one product that carries it, with its
@@ -126,11 +142,15 @@ def register(mcp: FastMCP, client: GrocyClient) -> None:
             calories. A null ID gives a null name. With details, each
             product also carries unit_conversions (its own ones): id,
             product_id, from_qu_id, from_qu_name, to_qu_id, to_qu_name and
-            factor (1 from unit = factor to units), and barcodes: id,
-            barcode, amount (package size in qu_id), qu_id, qu_name and note;
-            global_unit_conversions next to items lists the conversions that
-            apply to all products (product_id null). A barcode lookup always
-            includes barcodes.
+            factor (1 from unit = factor to units), barcodes: id, barcode,
+            amount (package size in qu_id), qu_id, qu_name and note, and
+            move_on_open, default_consume_location_id,
+            default_consume_location_name,
+            default_best_before_days_after_open, quick_consume_amount and
+            quick_open_amount (the buttons in Grocy's stock overview, in the
+            stock unit); global_unit_conversions next to items lists the
+            conversions that apply to all products (product_id null). A
+            barcode lookup always includes barcodes.
         """
         # Grocy API does not support query param on /api/objects/products
         # Fetch all and filter client-side
@@ -151,7 +171,9 @@ def register(mcp: FastMCP, client: GrocyClient) -> None:
         products = sorted(products, key=lambda p: (p.get("name") or "").casefold())
         total = len(products)
         end = None if limit is None else offset + limit
-        shaped = shape_response(products[offset:end], _PRODUCT_KEEP)
+        shaped = shape_response(
+            products[offset:end], _PRODUCT_DETAILS_KEEP if details else _PRODUCT_KEEP
+        )
         if not shaped:
             return {"total": total, "items": shaped}
 

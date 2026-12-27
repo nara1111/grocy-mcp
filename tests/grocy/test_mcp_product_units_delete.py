@@ -61,6 +61,79 @@ async def test_update_product_changes_stock_unit_without_stock(
 
 
 @pytest.mark.asyncio
+async def test_update_product_adjusts_amounts_to_the_new_stock_unit(
+    call_tool, api_get, api_post, api_put, make_product
+):
+    units = _unit_ids(api_get)
+
+    def rice() -> int:
+        pid = make_product(units["g"], prefix="Rice")["id"]
+        api_put(
+            f"/api/objects/products/{pid}",
+            {"min_stock_amount": 700, "quick_consume_amount": 100},
+        )
+        return pid
+
+    def convert(pid: int) -> None:
+        api_post(
+            "/api/objects/quantity_unit_conversions",
+            {"product_id": pid, "from_qu_id": units["pack"], "to_qu_id": units["g"], "factor": 500},
+        )
+
+    pid = rice()
+    convert(pid)
+    result = await call_tool("update_product", product_id=pid, qu_stock_name="pack")
+    assert result["status"] == "success", result
+    assert result["adjusted"] == {
+        "min_stock_amount": {"old": 700, "new": 1.4},
+        "quick_consume_amount": {"old": 100, "new": 1},
+    }, result
+    row = api_get(f"/api/objects/products/{pid}")
+    assert (row["min_stock_amount"], row["quick_consume_amount"], row["quick_open_amount"]) == (
+        1.4,
+        1,
+        1,
+    )
+
+    # Values given in the call are in the new unit and stay as given.
+    pid = rice()
+    convert(pid)
+    given = {
+        "min_stock_amount": 2,
+        "quick_consume_amount": 0.5,
+        "quick_open_amount": 2,
+        "calories": 1800,
+    }
+    result = await call_tool("update_product", product_id=pid, qu_stock_name="pack", **given)
+    assert "adjusted" not in result, result
+    assert given.items() <= api_get(f"/api/objects/products/{pid}").items()
+
+    # Without a real conversion (here only Grocy's 1:1 one) the minimum is not guessed.
+    pid = rice()
+    api_put(f"/api/objects/products/{pid}", {"qu_id_purchase": units["pack"]})
+    result = await call_tool("update_product", product_id=pid, qu_stock_name="pack")
+    assert result["status"] == "success", result
+    assert set(result["adjusted"]) == {"quick_consume_amount"}, result
+    assert any("700 pack instead of 700 g" in w for w in result["warnings"]), result
+    assert api_get(f"/api/objects/products/{pid}")["min_stock_amount"] == 700
+
+    # A factor given in the same call already counts for the amounts.
+    pid = make_product(units["pack"], prefix="Rice")["id"]
+    api_put(f"/api/objects/products/{pid}", {"min_stock_amount": 2, "calories": 1800})
+    result = await call_tool(
+        "update_product",
+        product_id=pid,
+        qu_stock_name="g",
+        qu_purchase_name="pack",
+        purchase_to_stock_factor=500,
+    )
+    assert result["adjusted"] == {"min_stock_amount": {"old": 2, "new": 1000}}, result
+    assert "warnings" not in result, result
+    row = api_get(f"/api/objects/products/{pid}")
+    assert (row["min_stock_amount"], row["calories"]) == (1000, pytest.approx(3.6))
+
+
+@pytest.mark.asyncio
 async def test_update_product_sets_purchase_unit_with_factor(
     call_tool, api_get, make_product
 ):
