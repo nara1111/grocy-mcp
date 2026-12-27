@@ -373,6 +373,87 @@ class TestGetStockFilters:
                 api_delete(f"/api/objects/product_groups/{group_id}")
 
 
+    @pytest.mark.asyncio
+    async def test_parent_product_includes_its_children(
+        self,
+        call_tool,
+        api_get,
+        api_post,
+        api_put,
+        api_delete,
+        create_product_api,
+        name_factory,
+    ):
+        locations = api_get("/api/objects/locations")
+        if len(locations) < 2:
+            pytest.skip("Two storage locations required; seed data required")
+        main, other = locations[0], locations[1]
+        group_id = int(
+            api_post("/api/objects/product_groups", {"name": name_factory("rye")})[
+                "created_object_id"
+            ]
+        )
+        flour, rye, wheat = (
+            create_product_api(name_factory(n)) for n in ("flour", "a-rye", "b-wheat")
+        )
+        try:
+            for child in (rye, wheat):
+                api_put(
+                    f"/api/objects/products/{child['id']}",
+                    {"parent_product_id": flour["id"]},
+                )
+            api_put(
+                f"/api/objects/products/{rye['id']}", {"product_group_id": group_id}
+            )
+            for product, amount, location, best_before in (
+                (rye, 1.0, main, "2000-01-01"),
+                (rye, 2.0, other, "2099-01-01"),
+                (wheat, 4.0, main, "2099-01-01"),
+            ):
+                purchase = await call_tool(
+                    "purchase_product",
+                    product_id=int(product["id"]),
+                    amount=amount,
+                    location_id=int(location["id"]),
+                    best_before_date=best_before,
+                )
+                assert purchase["status"] == "success", purchase
+
+            async def stock(**filters):
+                result = await call_tool("get_stock", **filters)
+                return result["total"], [
+                    (r["product_name"], r["amount"]) for r in result["items"]
+                ]
+
+            # The parent has no stock of its own.
+            total, rows = await stock(product_name=flour["name"])
+            assert total == 3
+            assert sorted(rows) == [(rye["name"], 1), (rye["name"], 2), (wheat["name"], 4)]
+
+            parent = int(flour["id"])
+            assert await stock(product_id=parent, limit=1, offset=2) == (
+                3,
+                [(wheat["name"], 4)],
+            )
+            assert await stock(product_id=parent, location_id=int(main["id"])) == (
+                2,
+                [(rye["name"], 1), (wheat["name"], 4)],
+            )
+            assert await stock(product_id=parent, status="expired") == (
+                1,
+                [(rye["name"], 1)],
+            )
+            # The group filter looks at each row's own product.
+            total, rows = await stock(product_id=parent, product_group_id=group_id)
+            assert {name for name, _ in rows} == {rye["name"]}
+
+            assert await stock(product_name=wheat["name"]) == (1, [(wheat["name"], 4)])
+        finally:
+            for product in (rye, wheat, flour):
+                api_delete(f"/api/objects/products/{product['id']}")
+            api_delete(f"/api/objects/product_groups/{group_id}")
+
+
 class TestGetStockPaging:
     @pytest.mark.asyncio
     async def test_total_and_items_sorted_by_product_name_and_paged(
