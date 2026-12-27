@@ -24,7 +24,7 @@ services:
     healthcheck:
       test: ["CMD-SHELL", "python -c \"import urllib.request; urllib.request.urlopen('http://localhost:8001/health')\""]
       interval: 15s
-      timeout: 5s
+      timeout: 10s  # /health itself waits up to 5 s for Grocy
       retries: 5
       start_period: 20s
 

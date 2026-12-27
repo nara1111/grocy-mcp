@@ -76,7 +76,7 @@ just grocy-mcp-run staging     # runs against the Grocy in .env
 
 ## Connecting an MCP client
 
-The server speaks **Streamable HTTP** at `http://<host>:<port>/mcp`. A health endpoint is at `/health`.
+The server speaks **Streamable HTTP** at `http://<host>:<port>/mcp`. `/health` answers `200` as long as the server runs; the body says whether Grocy is `reachable` or `unreachable`.
 
 
 Example client config for the standalone Docker setup:

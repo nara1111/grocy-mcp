@@ -39,10 +39,10 @@ In the add-on's **Configuration → Network** section, enter a host port for
 http://<your-ha-ip>:8001/mcp
 ```
 
-and `http://<your-ha-ip>:8001/health` shows whether the server runs. Anyone who
-can reach that port has full access to Grocy without a password. Only do this
-on a network where you trust every device, and never forward the port from
-your router.
+and `http://<your-ha-ip>:8001/health` shows whether the server runs and
+reaches Grocy. Anyone who can reach that port has full access to Grocy without
+a password. Only do this on a network where you trust every device, and never
+forward the port from your router.
 
 ### Option B: nginx with TLS and a bearer token (recommended)
 
