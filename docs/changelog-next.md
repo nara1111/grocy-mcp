@@ -10,10 +10,13 @@ they have an entry: `Added`, `Changed`, `Fixed`, `Removed`, `Internal`.
 
 - Receipt import: receipt lines take a `note` with the brand or variety. It goes on the stock entry and is remembered with the receipt alias, so the next receipt sets it on its own; `check_receipt` shows it per line. Known aliases without a note get one the same way, existing notes stay (#63).
 - Recipes: `update_recipe_ingredient` takes `product_name` or `product_id` to replace an ingredient's product. The ingredient keeps its note, group and unit, and the amount is converted to the new product's stock unit (#52).
+- Stock: `get_stock(query=...)` finds every product whose name contains the term (#59).
+- Recipes: `get_recipes(recipe_id=...)` returns that one recipe with details (#59).
 - Skills: `grocy-receipt-import` sets the note from what the user says or the receipt text makes clear.
 
 ### Changed
 
+- **Breaking:** meal plan dates have one name in input and output: `get_meal_plan` takes `start_date` and `end_date` instead of `from_date` and `to_date`, `create_meal_plan_entry` takes `day` instead of `date`. The old names are rejected with the list of valid ones; reload the `grocy-meal-planning` skill and change the names in your own prompts (#59).
 - Stock bookings, recipes and the meal plan: the tools answer with what they did instead of Grocy's raw response, so the `result` field is gone (#46). `purchase_product`, `open_product` and `transfer_product` name the product and the amount with its unit, the first two also the stock and opened amount afterwards; `consume_recipe` lists what was taken from stock (`consumed`), `add_recipe_missing_to_shopping_list` what was put on the list (`added`), and `create_meal_plan_entry` returns the new entry.
 - Products: `get_products(details=True)` lists the unit conversions that apply to all products once, as `global_unit_conversions`; `unit_conversions` of a product holds only its own (#46).
 - Skills: `grocy-product-management` reminds the user to reset the quick consume and quick open amounts after a stock unit change, because Grocy converts them too (1 g becomes 0.004 jar).

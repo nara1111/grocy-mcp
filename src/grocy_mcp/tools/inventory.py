@@ -383,6 +383,7 @@ def register(mcp: FastMCP, client: GrocyClient) -> None:
 
     @mcp.tool(annotations=READ_ONLY)
     def get_stock(
+        query: str = "",
         location_name: str = "",
         location_id: int | None = None,
         product_name: str = "",
@@ -401,10 +402,12 @@ def register(mcp: FastMCP, client: GrocyClient) -> None:
         product name; limit and offset page through them.
 
         Args:
+            query: Search term; keeps products whose name contains it
+                   (case-insensitive)
             location_name: Storage location name (e.g., "Fridge", "Freezer")
             location_id: Storage location ID; if given with location_name, both
                          must name the same location
-            product_name: Product name
+            product_name: Name of one product (query finds several)
             product_id: Product ID; if given with product_name, both must name
                         the same product
             product_group_name: Product group name (e.g., "Dairy")
@@ -462,6 +465,10 @@ def register(mcp: FastMCP, client: GrocyClient) -> None:
             product_id=int_or_none(resolved_product["id"]),
             product_group_id=int_or_none(resolved_group["id"]),
         )
+        if query:
+            rows = [
+                r for r in rows if query.lower() in (r["product_name"] or "").lower()
+            ]
         rows.sort(
             key=lambda r: (
                 (r["product_name"] or "").casefold(),

@@ -139,7 +139,7 @@ class TestRecipePair:
                 "create_meal_plan_entry",
                 recipe_name=first["name"],
                 recipe_id=recipe_ids[1],
-                date=test_date,
+                day=test_date,
             )
             _assert_mismatch(mismatch)
             assert not [
@@ -152,7 +152,7 @@ class TestRecipePair:
                 "create_meal_plan_entry",
                 recipe_name=first["name"],
                 recipe_id=recipe_ids[0],
-                date=test_date,
+                day=test_date,
             )
             assert match.get("status") == "success", match
             entry_ids.append(match["id"])

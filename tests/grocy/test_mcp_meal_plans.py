@@ -41,7 +41,7 @@ class TestCreateMealPlanEntry:
         result = await call_tool(
             "create_meal_plan_entry",
             recipe_name=planned["recipe_name"],
-            date=date,
+            day=date,
             meal_type=planned["section_name"].lower(),
             servings=2,
         )
@@ -54,7 +54,7 @@ class TestCreateMealPlanEntry:
         assert row["section_id"] == planned["section_id"]
         assert row["recipe_servings"] == 2
 
-        plan = await call_tool("get_meal_plan", from_date=date, to_date=date)
+        plan = await call_tool("get_meal_plan", start_date=date, end_date=date)
         entry = next(e for e in plan if e["id"] == entry_id)
         # The tool returns the new entry the way get_meal_plan lists it.
         assert {k: v for k, v in entry.items() if k in result} == {
@@ -69,7 +69,7 @@ class TestCreateMealPlanEntry:
         self, call_tool, api_get, planned
     ):
         result = await call_tool(
-            "create_meal_plan_entry", recipe_id=planned["recipe_id"], date="2099-04-07"
+            "create_meal_plan_entry", recipe_id=planned["recipe_id"], day="2099-04-07"
         )
         assert result["status"] == "success", result
         assert result["recipe_name"] == planned["recipe_name"]
@@ -79,7 +79,7 @@ class TestCreateMealPlanEntry:
         assert row["recipe_servings"] == 4
         assert row["section_id"] == -1
 
-        plan = await call_tool("get_meal_plan", from_date="2099-04-07")
+        plan = await call_tool("get_meal_plan", start_date="2099-04-07")
         entry = next(e for e in plan if e["id"] == row["id"])
         assert entry["section_name"] is None
 
@@ -90,7 +90,7 @@ class TestCreateMealPlanEntry:
         result = await call_tool(
             "create_meal_plan_entry",
             recipe_id=planned["recipe_id"],
-            date="2099-04-08",
+            day="2099-04-08",
             meal_type="Zzqx Vwyk",
         )
         assert result["status"] == "error", result

@@ -22,10 +22,10 @@ async def test_every_tool_schema_forbids_additional_properties(monkeypatch):
 @pytest.mark.asyncio
 async def test_get_stock_rejects_unknown_argument(call_tool):
     with pytest.raises(ToolError) as exc:
-        await call_tool("get_stock", query="Kaffee")
+        await call_tool("get_stock", search="Kaffee")
 
     message = str(exc.value)
-    assert "query" in message
+    assert "search" in message
     assert "Valid parameters:" in message
     assert "product_name" in message
     assert "Kaffee" not in message  # the input is not echoed

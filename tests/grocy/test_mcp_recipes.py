@@ -60,13 +60,13 @@ class TestMealPlanShape:
 
         # Create a meal plan entry far in the future via MCP tool
         test_date = "2099-02-28"
-        created = await call_tool("create_meal_plan_entry", recipe_id=recipe_id, date=test_date)
+        created = await call_tool("create_meal_plan_entry", recipe_id=recipe_id, day=test_date)
 
         assert created["status"] == "success", created
         entry_id = created["id"]
 
         try:
-            result = await call_tool("get_meal_plan", from_date=test_date, to_date=test_date)
+            result = await call_tool("get_meal_plan", start_date=test_date, end_date=test_date)
             assert result, f"No meal plan entries returned for {test_date} after creation (entry_id={entry_id})"
             first = result[0]
             for field in MEAL_PLAN_NOISE:
@@ -120,7 +120,7 @@ class TestMealPlanShape:
             )
 
             result = await call_tool(
-                "get_meal_plan", from_date=test_date, to_date=test_date
+                "get_meal_plan", start_date=test_date, end_date=test_date
             )
             by_id = {int(e["id"]): e for e in result}
 

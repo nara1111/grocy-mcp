@@ -39,13 +39,13 @@ def register(mcp: FastMCP, client: GrocyClient) -> None:
     """Register meal planning tools."""
 
     @mcp.tool(annotations=READ_ONLY)
-    def get_meal_plan(from_date: str = "", to_date: str = "") -> list[dict[str, Any]]:
+    def get_meal_plan(start_date: str = "", end_date: str = "") -> list[dict[str, Any]]:
         """
         Get the meal plan for a date range.
 
         Args:
-            from_date: Start date (YYYY-MM-DD format). Defaults to today
-            to_date: End date (YYYY-MM-DD format). Defaults to today
+            start_date: Start date (YYYY-MM-DD format). Defaults to today
+            end_date: End date (YYYY-MM-DD format). Defaults to today
 
         Returns:
             List of meal plan entries with id, day, type ("recipe",
@@ -55,16 +55,16 @@ def register(mcp: FastMCP, client: GrocyClient) -> None:
             section_name are null when the entry has no recipe, product or
             section.
         """
-        if not from_date:
-            from_date = datetime.now().strftime("%Y-%m-%d")
-        if not to_date:
-            to_date = from_date
+        if not start_date:
+            start_date = datetime.now().strftime("%Y-%m-%d")
+        if not end_date:
+            end_date = start_date
 
         entries = client.get("/api/objects/meal_plan")
         filtered = [
             entry
             for entry in entries
-            if from_date <= str(entry.get("day", "")) <= to_date
+            if start_date <= str(entry.get("day", "")) <= end_date
         ]
         shaped = shape_response(filtered, _MEAL_PLAN_KEEP)
         if not shaped:
@@ -82,7 +82,7 @@ def register(mcp: FastMCP, client: GrocyClient) -> None:
     def create_meal_plan_entry(
         recipe_name: str = "",
         recipe_id: int | None = None,
-        date: str = "",
+        day: str = "",
         meal_type: str = "",
         servings: float | None = None,
     ) -> dict[str, Any]:
@@ -93,7 +93,7 @@ def register(mcp: FastMCP, client: GrocyClient) -> None:
             recipe_name: Recipe name (resolved to ID if provided)
             recipe_id: Recipe ID; if given with recipe_name, both must name
                        the same recipe
-            date: Date for this meal (YYYY-MM-DD format). Defaults to today
+            day: Date for this meal (YYYY-MM-DD format). Defaults to today
             meal_type: Name of a meal plan section configured in Grocy
                        (e.g. "Breakfast", "Dinner"). Leave empty for no
                        section. An unknown name is an error that lists the
@@ -107,8 +107,8 @@ def register(mcp: FastMCP, client: GrocyClient) -> None:
             "error" with error, matches and suggestion (plus
             available_sections for an unknown meal_type)
         """
-        if not date:
-            date = datetime.now().strftime("%Y-%m-%d")
+        if not day:
+            day = datetime.now().strftime("%Y-%m-%d")
 
         resolved_recipe = resolve_recipe(client, recipe_id, recipe_name)
         if not resolved_recipe["ok"]:
@@ -152,7 +152,7 @@ def register(mcp: FastMCP, client: GrocyClient) -> None:
             "type": "recipe",
             "recipe_id": recipe_id,
             "recipe_servings": servings,
-            "day": date,
+            "day": day,
             "section_id": section_id,
         }
 
