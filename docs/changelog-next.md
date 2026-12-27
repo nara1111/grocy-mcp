@@ -15,6 +15,7 @@ they have an entry: `Added`, `Changed`, `Fixed`, `Removed`, `Internal`.
 
 - Skills: `grocy-product-management` reminds the user to reset the quick consume and quick open amounts after a stock unit change, because Grocy converts them too (1 g becomes 0.004 jar).
 - Receipt import: `purchase_receipt` puts the note of the matched receipt alias before the receipt note on the stock entry (`organic, 400 g jar · REWE 2026-01-15`) and saves the last price per purchase unit on matched and newly learned aliases. Thanks to @Sinkleberg (#55).
+- Receipt import: weight lines of products stocked in pieces (or another countable unit) book whole pieces, rounded half up and at least 1: 1.27 kg of bananas at 5 per kg book 6 instead of 6.35. `rounded_from` shows the exact amount (#35).
 
 ### Fixed
 
