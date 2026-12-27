@@ -155,7 +155,7 @@ class TestRecipePair:
                 date=test_date,
             )
             assert match.get("status") == "success", match
-            entry_ids.append(int(match["result"]["created_object_id"]))
+            entry_ids.append(match["id"])
         finally:
             for entry_id in entry_ids:
                 api_delete(f"/api/objects/meal_plan/{entry_id}")

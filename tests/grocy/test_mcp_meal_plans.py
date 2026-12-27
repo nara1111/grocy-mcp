@@ -46,7 +46,7 @@ class TestCreateMealPlanEntry:
             servings=2,
         )
         assert result["status"] == "success", result
-        entry_id = int(result["result"]["created_object_id"])
+        entry_id = result["id"]
 
         row = api_get(f"/api/objects/meal_plan/{entry_id}")
         assert row["type"] == "recipe"
@@ -56,6 +56,10 @@ class TestCreateMealPlanEntry:
 
         plan = await call_tool("get_meal_plan", from_date=date, to_date=date)
         entry = next(e for e in plan if e["id"] == entry_id)
+        # The tool returns the new entry the way get_meal_plan lists it.
+        assert {k: v for k, v in entry.items() if k in result} == {
+            k: v for k, v in result.items() if k != "status"
+        }
         assert entry["section_id"] == planned["section_id"]
         assert entry["section_name"] == planned["section_name"]
         assert entry["recipe_servings"] == 2
@@ -68,9 +72,9 @@ class TestCreateMealPlanEntry:
             "create_meal_plan_entry", recipe_id=planned["recipe_id"], date="2099-04-07"
         )
         assert result["status"] == "success", result
-        row = api_get(
-            f"/api/objects/meal_plan/{int(result['result']['created_object_id'])}"
-        )
+        assert result["recipe_name"] == planned["recipe_name"]
+        assert result["section_name"] is None
+        row = api_get(f"/api/objects/meal_plan/{result['id']}")
         assert row["type"] == "recipe"
         assert row["recipe_servings"] == 4
         assert row["section_id"] == -1

@@ -124,11 +124,12 @@ def register(mcp: FastMCP, client: GrocyClient) -> None:
             treat_opened_as_out_of_stock (true: opened stock does not count
             towards min_stock_amount), default_best_before_days, and
             calories. A null ID gives a null name. With details, each
-            product also carries unit_conversions: id, product_id (null for
-            a conversion that applies to all products), from_qu_id,
-            from_qu_name, to_qu_id, to_qu_name and factor (1 from unit =
-            factor to units), and barcodes: id, barcode, amount (package
-            size in qu_id), qu_id, qu_name and note. A barcode lookup always
+            product also carries unit_conversions (its own ones): id,
+            product_id, from_qu_id, from_qu_name, to_qu_id, to_qu_name and
+            factor (1 from unit = factor to units), and barcodes: id,
+            barcode, amount (package size in qu_id), qu_id, qu_name and note;
+            global_unit_conversions next to items lists the conversions that
+            apply to all products (product_id null). A barcode lookup always
             includes barcodes.
         """
         # Grocy API does not support query param on /api/objects/products
@@ -154,6 +155,7 @@ def register(mcp: FastMCP, client: GrocyClient) -> None:
         if not shaped:
             return {"total": total, "items": shaped}
 
+        result: dict[str, Any] = {"total": total, "items": shaped}
         unit_names = _add_names(client, shaped, all_products)
         if details:
             conversions = shape_response(
@@ -167,10 +169,11 @@ def register(mcp: FastMCP, client: GrocyClient) -> None:
                     )
             for product in shaped:
                 product["unit_conversions"] = [
-                    c
-                    for c in conversions
-                    if c.get("product_id") in (None, product["id"])
+                    c for c in conversions if c.get("product_id") == product["id"]
                 ]
+            result["global_unit_conversions"] = [
+                c for c in conversions if c.get("product_id") is None
+            ]
         if details or barcode:
             barcodes = client.get("/api/objects/product_barcodes")
             store_names = names_by_id(client.get("/api/objects/shopping_locations"))
@@ -180,7 +183,7 @@ def register(mcp: FastMCP, client: GrocyClient) -> None:
                     for b in barcodes
                     if b.get("product_id") == product["id"]
                 ]
-        return {"total": total, "items": shaped}
+        return result
 
     @mcp.tool(annotations=READ_ONLY)
     def get_master_data() -> dict[str, list[dict[str, Any]]]:

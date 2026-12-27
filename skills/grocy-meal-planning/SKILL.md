@@ -106,7 +106,7 @@ User: "We had the curry tonight, all 4 servings"
 Agent: consume_recipe(recipe_name="Chicken Curry", servings=4)
 ```
 
-Ask for the servings if the user doesn't say; the meal plan entry's servings are a good default. Grocy books out only what is in stock and does not report missing ingredients, so if the recipe might not have been fully in stock, check `get_recipes_fulfillment(recipe_name=...)` first and tell the user what was missing.
+Ask for the servings if the user doesn't say; the meal plan entry's servings are a good default. Grocy books out only what is in stock; `consumed` in the result shows what was taken. Tell the user what was missing.
 
 ## Workflow: Modify Plan
 

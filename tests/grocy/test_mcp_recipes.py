@@ -62,16 +62,8 @@ class TestMealPlanShape:
         test_date = "2099-02-28"
         created = await call_tool("create_meal_plan_entry", recipe_id=recipe_id, date=test_date)
 
-        # Handle both wrapped {"status": ..., "result": {...}} and unwrapped {"created_object_id": ...} forms
-        if isinstance(created, dict):
-            if "result" in created:
-                entry_id = int(created["result"].get("created_object_id", -1))
-            else:
-                entry_id = int(created.get("created_object_id", -1))
-        else:
-            entry_id = -1
-
-        assert entry_id > 0, f"create_meal_plan_entry failed: {created}"
+        assert created["status"] == "success", created
+        entry_id = created["id"]
 
         try:
             result = await call_tool("get_meal_plan", from_date=test_date, to_date=test_date)
@@ -84,11 +76,10 @@ class TestMealPlanShape:
             # recipe_servings is the actual Grocy API field name (not "servings")
             assert "recipe_servings" in first
         finally:
-            if entry_id > 0:
-                try:
-                    await call_tool("delete_meal_plan_entry", meal_plan_id=entry_id)
-                except Exception:
-                    pass  # Best-effort cleanup; entry may already be gone
+            try:
+                await call_tool("delete_meal_plan_entry", meal_plan_id=entry_id)
+            except Exception:
+                pass  # Best-effort cleanup; entry may already be gone
 
 
     @pytest.mark.asyncio
@@ -507,10 +498,20 @@ class TestGetProductsDetails:
             short = (await call_tool("get_products", query=product_name))["items"]
             assert "unit_conversions" not in short[0]
 
-            detailed = (
-                await call_tool("get_products", query=product_name, details=True)
-            )["items"]
-            conversions = detailed[0]["unit_conversions"]
+            global_id = int(
+                api_post(
+                    "/api/objects/quantity_unit_conversions",
+                    {
+                        "from_qu_id": int(units["Piece"]["id"]),
+                        "to_qu_id": int(units["Pack"]["id"]),
+                        "factor": 0.1,
+                    },
+                )["created_object_id"]
+            )
+            cleanup.append(f"/api/objects/quantity_unit_conversions/{global_id}")
+
+            detailed = await call_tool("get_products", query=product_name, details=True)
+            conversions = detailed["items"][0]["unit_conversions"]
             assert {
                 "id": int(conversion["id"]),
                 "product_id": product_id,
@@ -520,7 +521,61 @@ class TestGetProductsDetails:
                 "to_qu_name": "g",
                 "factor": conversion["factor"],
             } in conversions
-            assert all(c["product_id"] in (product_id, None) for c in conversions)
+            assert all(c["product_id"] == product_id for c in conversions)
+            shared = detailed["global_unit_conversions"]
+            assert global_id in {c["id"] for c in shared}
+            assert all(c["product_id"] is None for c in shared)
         finally:
             for path in cleanup:
                 api_delete(path)
+
+
+class TestConsumeRecipe:
+    @pytest.mark.asyncio
+    async def test_returns_what_was_taken_from_stock(
+        self, call_tool, api_delete, create_product_api, name_factory
+    ):
+        rice, beans, corn = (
+            create_product_api(name_factory(n)) for n in ("rice", "beans", "corn")
+        )
+        recipe_name = name_factory("burrito")
+        recipe_id = None
+        try:
+            created = await call_tool(
+                "create_recipe",
+                name=recipe_name,
+                servings=1,
+                ingredients=[
+                    {"product_id": int(p["id"]), "amount": 2} for p in (rice, beans, corn)
+                ],
+            )
+            recipe_id = int(created["recipe_id"])
+            for product, amount in ((rice, 3), (rice, 1), (beans, 1)):
+                await call_tool(
+                    "purchase_product", product_id=int(product["id"]), amount=amount
+                )
+
+            cooked = await call_tool("consume_recipe", recipe_id=recipe_id)
+            assert cooked["status"] == "success", cooked
+            assert cooked["recipe_id"] == recipe_id
+            assert cooked["recipe_name"] == recipe_name
+            assert all(c["unit_name"] for c in cooked["consumed"])
+            # Only 1 of 2 beans and no corn were there.
+            assert {c["product_name"]: c["amount"] for c in cooked["consumed"]} == {
+                rice["name"]: 2.0,
+                beans["name"]: 1.0,
+            }
+
+            # Only this call's bookings, not the ones before.
+            cooked = await call_tool("consume_recipe", recipe_name=recipe_name)
+            assert {c["product_name"]: c["amount"] for c in cooked["consumed"]} == {
+                rice["name"]: 2.0
+            }
+            cooked = await call_tool("consume_recipe", recipe_id=recipe_id)
+            assert cooked["status"] == "success", cooked
+            assert cooked["consumed"] == []
+        finally:
+            if recipe_id is not None:
+                api_delete(f"/api/objects/recipes/{recipe_id}")
+            for product in (rice, beans, corn):
+                api_delete(f"/api/objects/products/{int(product['id'])}")

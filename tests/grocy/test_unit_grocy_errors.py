@@ -1,4 +1,4 @@
-"""Grocy 5xx and connection errors reach the caller as status "error" without the URL."""
+"""Grocy errors reach the caller without the URL, and never hide a booking that went through."""
 
 from __future__ import annotations
 
@@ -6,7 +6,7 @@ import httpx
 import pytest
 
 from grocy_mcp.app import create_app
-from grocy_mcp.client import GrocyClient
+from grocy_mcp.client import GrocyClient, GrocyUnavailableError
 
 
 def _app(monkeypatch, handler):
@@ -56,3 +56,54 @@ async def test_connection_refused(monkeypatch):
     assert result["status"] == "error", result
     assert "not reachable" in result["error"]
     assert "grocy.invalid" not in result["error"]
+
+
+@pytest.mark.asyncio
+async def test_failed_read_after_a_booking_is_no_error(
+    call_tool, monkeypatch, api_get, api_post, api_delete, create_product_api, name_factory
+):
+    """Status "error" after a booking that went through makes an agent book twice."""
+
+    async def call(name, **kwargs):
+        with monkeypatch.context() as patch:
+            get, post = GrocyClient.get, GrocyClient.post
+            posted = []
+
+            def failing_get(self, path, params=None):
+                if posted:
+                    raise GrocyUnavailableError("Grocy is not reachable (ReadTimeout)")
+                return get(self, path, params)
+
+            def recording_post(self, path, body):
+                response = post(self, path, body)
+                posted.append(path)
+                return response
+
+            patch.setattr(GrocyClient, "get", failing_get)
+            patch.setattr(GrocyClient, "post", recording_post)
+            result = await call_tool(name, **kwargs)
+        assert result["status"] == "success", result
+        assert "do not repeat" in result["warning"]
+        return result
+
+    product = create_product_api(name_factory("flaky"))
+    product_id = int(product["id"])
+    recipe_id = int(
+        api_post("/api/objects/recipes", {"name": name_factory("flaky")})["created_object_id"]
+    )
+    try:
+        api_post(
+            "/api/objects/recipes_pos",
+            {"recipe_id": recipe_id, "product_id": product_id, "amount": 2},
+        )
+        await call("add_recipe_missing_to_shopping_list", recipe_id=recipe_id)
+        purchase = await call("purchase_product", product_name=product["name"], amount=10)
+        assert (purchase["product_name"], purchase["amount"]) == (product["name"], 10)
+        await call("open_product", product_id=product_id)
+        await call("consume_product", product_id=product_id, amount=3)
+        await call("consume_recipe", recipe_id=recipe_id)
+
+        assert api_get(f"/api/stock/products/{product_id}")["stock_amount"] == 10 - 3 - 2
+    finally:
+        api_delete(f"/api/objects/recipes/{recipe_id}")
+        api_delete(f"/api/objects/products/{product_id}")
