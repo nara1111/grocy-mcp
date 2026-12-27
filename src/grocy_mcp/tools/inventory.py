@@ -65,14 +65,22 @@ def _stock_rows(
     """Sum stock entries into one flat row per product and location.
 
     amount_opened sums the opened entries; best_before_date is the earliest
-    one. qu_id is the product's stock unit. product_id and product_group_id
-    keep only the entries of that product or product group.
+    one. qu_id is the product's stock unit. product_id keeps only the entries
+    of that product and its children, product_group_id those of that group.
     """
-    if product_id is not None:
-        entries = [e for e in entries if int(e["product_id"]) == product_id]
     if not entries:
         return []
     products = {p["id"]: p for p in client.get("/api/objects/products")}
+    if product_id is not None:
+        entries = [
+            e
+            for e in entries
+            if product_id
+            in (
+                e["product_id"],
+                products.get(e["product_id"], {}).get("parent_product_id"),
+            )
+        ]
     if product_group_id is not None:
         entries = [
             e
@@ -80,8 +88,8 @@ def _stock_rows(
             if products.get(e["product_id"], {}).get("product_group_id")
             == product_group_id
         ]
-        if not entries:
-            return []
+    if not entries:
+        return []
     location_names = names_by_id(client.get("/api/objects/locations"))
     unit_names = names_by_id(client.get("/api/objects/quantity_units"))
 
@@ -407,7 +415,9 @@ def register(mcp: FastMCP, client: GrocyClient) -> None:
             location_name: Storage location name (e.g., "Fridge", "Freezer")
             location_id: Storage location ID; if given with location_name, both
                          must name the same location
-            product_name: Name of one product (query finds several)
+            product_name: Name of one product (query finds several). For a
+                          parent product, the rows of its child products
+                          come too, each in its own unit
             product_id: Product ID; if given with product_name, both must name
                         the same product
             product_group_name: Product group name (e.g., "Dairy")
