@@ -9,6 +9,7 @@ ADR-059), checks the sum against the receipt total and books the purchases.
 from __future__ import annotations
 
 import logging
+import math
 import re
 from difflib import SequenceMatcher
 from typing import TYPE_CHECKING, Any, Literal
@@ -306,6 +307,12 @@ def _plan(client: GrocyClient, store: str, total: float, lines: list[ReceiptLine
                 )
                 continue
             amount = line.quantity * per_kg
+            if not is_measure(stock_qu):
+                # Half up (round() takes 6.5 to 6), at 4 decimals against float noise.
+                exact = round(amount, 4)
+                amount = max(1, math.floor(exact + 0.5))
+                if amount != exact:
+                    entry["rounded_from"] = exact
         elif amount is None:
             alias_amount = float(alias_row.get("amount") or 0) if alias_row else 0
             if alias_amount and alias_row and alias_row["product_id"] == pid:
@@ -512,14 +519,15 @@ def register(mcp: FastMCP, client: GrocyClient) -> None:
         purchase_receipt with the same lines once ok is true.
 
         Stock amount of a line: amount if given. Weight lines: kg times the
-        product's kg -> stock unit conversion. Piece lines: pieces times the
-        package size remembered with the alias, else times the purchase ->
-        stock unit conversion, else 1. A product-specific 1:1 conversion
-        between two different units is Grocy's placeholder and never used,
-        nor is a chain of conversions through it:
-        a weight line then needs a conversion, a piece line of a product
-        stocked in g, ml, l or kg needs amount, any other piece line books 1
-        per piece with a warning.
+        product's kg -> stock unit conversion, in whole units (half up, at
+        least 1) unless the stock unit is g, kg, ml or l. Piece lines: pieces
+        times the package size remembered with the alias, else times the
+        purchase -> stock unit conversion, else 1. A product-specific 1:1
+        conversion between two different units is Grocy's placeholder and
+        never used, nor is a chain of conversions through it: a weight line
+        then needs a conversion, a piece line of a product stocked in g, ml,
+        l or kg needs amount, any other piece line books 1 per piece with a
+        warning.
 
         Args:
             store: Store name as the household calls it, e.g. "REWE"
@@ -536,10 +544,12 @@ def register(mcp: FastMCP, client: GrocyClient) -> None:
             lines: per line (numbered from 1): line, text, status and, for
             product lines, product_id, product_name, note (brand or variety
             from the line or its alias, null if neither has one), amount and
-            unit_name (stock amount and unit to be booked). status is "alias" (known
-            text), "assigned" (product given on the line; learns_alias names
-            the alias purchase_receipt will remember), "unknown" (candidates:
-            up to 3 similar products), "needs_conversion" (weight line
+            unit_name (stock amount and unit to be booked). rounded_from is
+            the exact amount of a weight line rounded to whole units, no
+            reason to ask. status is "alias" (known text), "assigned"
+            (product given on the line; learns_alias names the alias
+            purchase_receipt will remember), "unknown" (candidates: up to 3
+            similar products), "needs_conversion" (weight line
             without a real kg conversion, or an alias whose package size is
             in a unit without a real conversion to the stock unit) or
             "skipped". issue explains every line that blocks booking; for a
@@ -578,6 +588,8 @@ def register(mcp: FastMCP, client: GrocyClient) -> None:
         status "rejected" with the same per-line result as check_receipt.
         Otherwise each line is booked with its price, the store (created if
         needed), and the product's default best-before date and location.
+        Weight lines of products stocked in a countable unit book whole units
+        (half up, at least 1).
         Each stock entry combines the line's note (or, without one, the note
         of its receipt alias) and the receipt note, in that order, separated
         by " · " when both are present. Assigned lines learn a receipt alias
@@ -605,8 +617,9 @@ def register(mcp: FastMCP, client: GrocyClient) -> None:
             not_booked the line numbers left; booked lines can be undone in
             Grocy's stock journal).
             store {id, name}, store_created, booked (line, text, product_id,
-            product_name, amount, unit_name, price per stock unit), skipped
-            (line numbers), aliases_learned ({alias, product_name}),
+            product_name, amount, unit_name, price per stock unit, and
+            rounded_from as in check_receipt), skipped (line numbers),
+            aliases_learned ({alias, product_name}),
             alias_errors ({alias, error}) when alias metadata could not be saved,
             shopping_list ({product_id, product_name, removed, left,
             unit_name}; amounts in the product's stock unit), sum,
@@ -665,6 +678,7 @@ def register(mcp: FastMCP, client: GrocyClient) -> None:
                 "amount": e["amount"],
                 "unit_name": e["unit_name"],
                 "price": round(e["_price"], 6),
+                **({"rounded_from": e["rounded_from"]} if "rounded_from" in e else {}),
             }
             for e in booked
         ]

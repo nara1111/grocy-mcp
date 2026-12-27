@@ -413,7 +413,8 @@ async def test_kg_line_needs_conversion_then_books(
     )
     result = await call_tool("purchase_receipt", store=store, total=2.4, lines=[line])
     assert result["status"] == "booked", result
-    assert result["booked"][0]["amount"] == pytest.approx(7.2)
+    assert result["booked"][0]["amount"] == 7
+    assert result["booked"][0]["rounded_from"] == pytest.approx(7.2)
     [barcode] = _barcodes(api_get, banana["id"])
     assert barcode["barcode"] == alias_for(store, "BANANAS")
     assert barcode["amount"] is None  # weight lines remember the product only
@@ -437,6 +438,87 @@ async def test_kg_line_for_product_stocked_in_kg(call_tool, make_product, store)
     )
     assert plan["ok"] is True, plan
     assert _line(plan, 1)["amount"] == pytest.approx(1.379)
+    assert "rounded_from" not in _line(plan, 1)
+
+
+async def test_kg_lines_book_whole_pieces(
+    call_tool, api_get, api_post, api_delete, make_product, store
+):
+    # Purchase unit kg with a real factor: 1 kg = 5 pieces.
+    banana = make_product("Banana", purchase_unit="kg", pack_factor=5)
+    cherry = make_product("Cherry", purchase_unit="kg", pack_factor=25)
+
+    def line(quantity: float, **extra: Any) -> dict[str, Any]:
+        return {
+            "text": "BANANAS",
+            "price": 2.58,
+            "quantity": quantity,
+            "unit": "kg",
+            "product_name": banana["name"],
+            **extra,
+        }
+
+    plan = await call_tool(
+        "check_receipt",
+        store=store,
+        total=15.48,
+        lines=[
+            line(1.27),
+            line(1.3),
+            line(0.05),
+            line(1.2),
+            line(1.27, amount=6.5),
+            # 0.58 * 25 is 14.499999999999998 as a float.
+            line(0.58, text="CHERRIES", product_name=cherry["name"]),
+        ],
+    )
+    assert plan["ok"] is True, plan
+    assert [(e["amount"], e.get("rounded_from")) for e in plan["lines"]] == [
+        (6, 6.35),
+        (7, 6.5),
+        (1, 0.25),
+        (6, None),
+        (6.5, None),
+        (15, 14.5),
+    ]
+    assert not any("warning" in e for e in plan["lines"])
+
+    row = api_post(
+        "/api/objects/shopping_list",
+        {"product_id": banana["id"], "amount": 10, "shopping_list_id": 1},
+    )["created_object_id"]
+    try:
+        result = await call_tool(
+            "purchase_receipt", store=store, total=2.58, lines=[line(1.27)]
+        )
+        assert result["status"] == "booked", result
+        [change] = result["shopping_list"]
+        assert change["left"] == 4
+    finally:
+        api_delete(f"/api/objects/shopping_list/{row}")
+    [entry] = _stock(api_get, banana["id"])
+    assert float(entry["amount"]) == 6
+    assert float(entry["price"]) == pytest.approx(0.43)
+    [barcode] = _barcodes(api_get, banana["id"])
+    assert float(barcode["last_price"]) == pytest.approx(2.58 / 1.27)  # per kg, not rounded
+
+
+async def test_piece_line_keeps_part_of_a_container(call_tool, api_get, api_post, make_product, store):
+    honey = make_product("Honey", stock_unit="pack", purchase_unit="g", pack_factor=0.002)
+    api_post(
+        "/api/objects/product_barcodes",
+        {
+            "product_id": honey["id"],
+            "barcode": alias_for(store, "HONEY 300G"),
+            "qu_id": _unit_id(api_get, "g"),
+            "amount": 300,
+        },
+    )
+    plan = await call_tool(
+        "check_receipt", store=store, total=3.0, lines=[{"text": "HONEY 300G", "price": 3.0}]
+    )
+    assert plan["ok"] is True, plan
+    assert _line(plan, 1)["amount"] == pytest.approx(0.6)
 
 
 async def test_sum_mismatch_books_nothing(call_tool, api_get, make_product, store):
@@ -661,7 +743,8 @@ async def test_kg_line_with_placeholder_conversion_needs_real_one(
     assert fixed["status"] in ("success", "updated"), fixed
     plan = await call_tool("check_receipt", store=store, total=3.0, lines=[line])
     assert plan["ok"] is True, plan
-    assert _line(plan, 1)["amount"] == pytest.approx(0.75)
+    assert _line(plan, 1)["amount"] == 1
+    assert _line(plan, 1)["rounded_from"] == pytest.approx(0.75)
 
 
 async def test_piece_line_with_placeholder_pack_conversion_warns(
