@@ -196,7 +196,7 @@ class TestPurchaseReceiptWithDocument:
             created.append(pid)
             shop = name_factory("DocShop")
             shops.append(shop)
-            return shop, [{"text": "OAT DRINK", "price": 3.96, "quantity": 4, "product_name": api_get(f"/api/objects/products/{pid}")["name"]}], pid
+            return shop, [{"text": "OAT DRINK", "price": 3.96, "quantity": 4, "amount": 4, "product_name": api_get(f"/api/objects/products/{pid}")["name"]}], pid
 
         yield _make
         for pid in created:
@@ -246,7 +246,7 @@ class TestPurchaseReceiptWithDocument:
     async def test_lines_read_from_upload_pass_check_receipt(self, docs_api, call_tool, lines_for):
         shop, lines, _ = lines_for()
         lines += [
-            {"text": "SNACK MIX", "price": 1.49, "product_name": lines[0]["product_name"]},
+            {"text": "SNACK MIX", "price": 1.49, "amount": 1, "product_name": lines[0]["product_name"]},
             {"text": "PFAND 0,25 EUR", "price": 0.25, "skip": True},
         ]
         uploaded = (await upload(docs_api, make_pdf([EBON]))).json()

@@ -36,6 +36,8 @@ _MEASURE_NAMES = _KG_NAMES | {
     "g", "gram", "grams", "gramm", "mg", "l", "liter", "liters", "litre", "litres",
     "ml", "milliliter", "milliliters", "millilitre", "millilitres", "cl", "dl",
 }
+# Stock units in which one article may hold several (10 slices); a can or a jar is one.
+_PIECE_NAMES = {"piece", "pieces", "pc", "pcs", "stueck", "stk", "st"}
 _FOLD = str.maketrans({"ä": "ae", "ö": "oe", "ü": "ue", "ß": "ss"})
 
 
@@ -155,10 +157,12 @@ def _plan(client: GrocyClient, store: str, total: float, lines: list[ReceiptLine
     def unit_name(qu_id: Any) -> str | None:
         return (units.get(qu_id) or {}).get("name")
 
-    def is_measure(qu_id: Any) -> bool:
+    def folded_names(qu_id: Any) -> set[str]:
         unit = units.get(qu_id) or {}
-        names = {_fold(str(unit.get("name") or "")), _fold(str(unit.get("name_plural") or ""))}
-        return bool(names & _MEASURE_NAMES)
+        return {_fold(str(unit.get("name") or "")), _fold(str(unit.get("name_plural") or ""))}
+
+    def is_measure(qu_id: Any) -> bool:
+        return bool(folded_names(qu_id) & _MEASURE_NAMES)
 
     def factor(pid: int, from_qu: int, to_qu: int) -> float | None:
         """Stock units per from unit; None if missing or a 1:1 placeholder."""
@@ -283,6 +287,9 @@ def _plan(client: GrocyClient, store: str, total: float, lines: list[ReceiptLine
             )
             continue
 
+        bought_in_pieces = product["qu_id_purchase"] == stock_qu and bool(
+            folded_names(stock_qu) & _PIECE_NAMES
+        )
         amount: float | None = line.amount
         if amount is None and line.unit == "kg":
             per_kg = next(
@@ -346,6 +353,18 @@ def _plan(client: GrocyClient, store: str, total: float, lines: list[ReceiptLine
                         + (" It is remembered with the alias." if "_learn" in entry else "")
                     )
                     continue
+                if bought_in_pieces:
+                    # Keep an alias conflict found above, so both are asked at once.
+                    conflict = f"{entry['issue']} " if "issue" in entry else ""
+                    entry.update(
+                        status="needs_amount",
+                        issue=(
+                            f"{conflict}{product['name']} is bought and stocked in {unit}: "
+                            f"ask how many {unit} one pack holds (1 if sold singly), then "
+                            "pass amount = quantity x that number."
+                        ),
+                    )
+                    continue
                 if package is None:
                     package = 1.0
                     entry["_no_package"] = True
@@ -371,7 +390,9 @@ def _plan(client: GrocyClient, store: str, total: float, lines: list[ReceiptLine
             entry["_receipt_alias"] = entry["_learn"]
         if "_receipt_alias" in entry:
             entry["_purchase_unit_price"] = line.price / line.quantity
-        if line.unit == "piece" and "_learn" in entry and "_no_package" not in entry:
+        if line.unit == "piece" and "_no_package" not in entry and (
+            "_learn" in entry or (bought_in_pieces and line.remember_alias)
+        ):
             entry["_alias_amount"] = amount / line.quantity
         if "_learn" in entry:
             entry["learns_alias"] = entry["_learn"]
@@ -417,7 +438,7 @@ def _counts(planned: list[dict[str, Any]]) -> dict[str, int]:
 def _record_aliases(
     client: GrocyClient, booked: list[dict[str, Any]], store_id: int
 ) -> tuple[list[dict[str, Any]], list[dict[str, str]]]:
-    """Record alias prices and missing alias notes for the lines that made it into stock."""
+    """Record alias prices, missing notes and pack counts for the lines that made it into stock."""
     groups: dict[str, list[dict[str, Any]]] = {}
     for entry in booked:
         if alias := entry.get("_receipt_alias"):
@@ -425,16 +446,19 @@ def _record_aliases(
 
     learned, errors = [], []
     for entries in groups.values():
-        # Keep the first line's package size, the first note and the last booked line's price.
+        # Keep the first package size, the first note and the last booked line's price.
         first = entries[0]
         alias = first["_receipt_alias"]
         last_price = entries[-1]["_purchase_unit_price"]
         note = next((e["_alias_note"] for e in entries if "_alias_note" in e), None)
+        amount = next((e["_alias_amount"] for e in entries if "_alias_amount" in e), None)
         try:
             if matched := first.get("_matched_alias"):
                 changes = {"last_price": last_price}
                 if note and not str(matched.get("note") or "").strip():
                     changes["note"] = note
+                if amount and not float(matched.get("amount") or 0):
+                    changes.update(amount=round(amount, 4), qu_id=first["_qu"])
                 client.put(f"/api/objects/product_barcodes/{matched['id']}", changes)
                 continue
             body = {
@@ -444,8 +468,8 @@ def _record_aliases(
                 "shopping_location_id": store_id,
                 "last_price": last_price,
             }
-            if "_alias_amount" in first:
-                body["amount"] = round(first["_alias_amount"], 4)
+            if amount:
+                body["amount"] = round(amount, 4)
             if note:
                 body["note"] = note
             client.post("/api/objects/product_barcodes", body)
@@ -527,7 +551,8 @@ def register(mcp: FastMCP, client: GrocyClient) -> None:
         never used, nor is a chain of conversions through it: a weight line
         then needs a conversion, a piece line of a product stocked in g, ml,
         l or kg needs amount, any other piece line books 1 per piece with a
-        warning.
+        warning. A piece line of a product bought and stocked in pieces needs
+        amount until its alias knows how many one pack holds.
 
         Args:
             store: Store name as the household calls it, e.g. "REWE"
@@ -551,10 +576,12 @@ def register(mcp: FastMCP, client: GrocyClient) -> None:
             purchase_receipt will remember), "unknown" (candidates: up to 3
             similar products), "needs_conversion" (weight line
             without a real kg conversion, or an alias whose package size is
-            in a unit without a real conversion to the stock unit) or
-            "skipped". issue explains every line that blocks booking; for a
-            parent product without own stock, candidates lists its children.
-            warning flags a line that books but may need a package size.
+            in a unit without a real conversion to the stock unit),
+            "needs_amount" (product bought and stocked in pieces: ask once
+            how many one pack holds and pass amount) or "skipped". issue
+            explains every line that blocks booking; for a parent product
+            without own stock, candidates lists its children. warning flags a
+            line that books but may need a package size.
             store_exists: whether Grocy already has this store
             (purchase_receipt creates it otherwise). error: set when the store
             is empty.
@@ -595,9 +622,11 @@ def register(mcp: FastMCP, client: GrocyClient) -> None:
         by " · " when both are present. Assigned lines learn a receipt alias
         with the line's note (unless remember_alias is false). A known alias
         without a note gets the line's note; an existing alias note is never
-        overwritten (add_product_barcode changes it). After booking, matched
-        and newly learned receipt aliases store last_price per purchase unit
-        (line price divided by receipt quantity). Bought amounts are
+        overwritten (add_product_barcode changes it). The count per pack of a
+        product bought and stocked in pieces is remembered the same way.
+        After booking, matched and newly learned receipt aliases store
+        last_price per purchase unit (line price divided by receipt
+        quantity). Bought amounts are
         subtracted from the shopping list, including items of a parent
         product; items that reach 0 are deleted.
 
