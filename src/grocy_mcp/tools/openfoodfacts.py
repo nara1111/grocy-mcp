@@ -12,6 +12,7 @@ project, and a 429 (rate limit) is never retried.
 
 from __future__ import annotations
 
+import re
 import time
 from typing import TYPE_CHECKING, Any
 
@@ -28,6 +29,11 @@ if TYPE_CHECKING:
     from ..client import GrocyClient
 
 OFF_API_BASE = "https://world.openfoodfacts.org"
+# Text search ("Search-a-licious"), the successor of /cgi/search.pl.
+OFF_SEARCH_URL = "https://search.openfoodfacts.org/search"
+# Operators of its Lucene query syntax; it answers a stray one ("Milka: Oat") with HTTP 400,
+# and a word that starts with an apostrophe too.
+_QUERY_SYNTAX = re.compile(r"""[-+&|!(){}\[\]^"~*?:\\/<>=]|(?<!\w)'""")
 
 # Retry configuration
 MAX_RETRIES = 3
@@ -43,8 +49,11 @@ _barcode_cache: dict[str, tuple[dict[str, Any], float | None]] = {}
 
 def _package_fields(product: dict[str, Any]) -> dict[str, Any]:
     """Brand and package size of an Open Food Facts product."""
+    brands = product.get("brands")
+    if isinstance(brands, list):  # text search: ["xx:Example Farm"], barcode lookup: a string
+        brands = ", ".join(b.removeprefix("xx:") for b in brands) or None
     return {
-        "brands": product.get("brands"),
+        "brands": brands,
         "quantity": product.get("quantity"),
         "product_quantity": product.get("product_quantity"),
         "product_quantity_unit": product.get("product_quantity_unit"),
@@ -213,20 +222,22 @@ def register(mcp: FastMCP, client: GrocyClient) -> None:
         """
         if barcode:
             return lookup_barcode(barcode)
-        elif query:
+        elif re.search(r"\w", query):  # the service answers a blank query with random products
             return _search_by_query(query)
         else:
             return {"error": "Either 'query' or 'barcode' must be provided"}
 
     def _search_by_query(query: str) -> dict[str, Any]:
         """Search for products by name."""
-        url = f"{OFF_API_BASE}/cgi/search.pl"
         params = {
-            "search_terms": query,
-            "json": 1,
+            # Lower case: AND, OR and NOT are operators too.
+            "q": _QUERY_SYNTAX.sub(" ", query).lower(),
+            "langs": "main",  # each product's own language; the default is English only
             "page_size": 5,
+            "fields": "code,product_name,brands,quantity,product_quantity,"
+            "product_quantity_unit,nutriments,image_url",
         }
-        response, error = _make_request_with_retry(url, params=params)
+        response, error = _make_request_with_retry(OFF_SEARCH_URL, params=params)
         
         if error:
             # Distinguish source_unavailable from other errors
@@ -247,7 +258,7 @@ def register(mcp: FastMCP, client: GrocyClient) -> None:
         assert response is not None
         try:
             data = response.json()
-            results = data.get("products", [])
+            results = data.get("hits", [])
             if not results:
                 return {
                     "status": "no_results",
