@@ -685,6 +685,8 @@ def register(mcp: FastMCP, client: GrocyClient) -> None:
     @mcp.tool(annotations=DESTRUCTIVE)
     def update_recipe_ingredient(
         ingredient_id: int,
+        product_name: str = "",
+        product_id: int | None = None,
         amount: float | None = None,
         unit_name: str = "",
         qu_id: int | None = None,
@@ -697,10 +699,16 @@ def register(mcp: FastMCP, client: GrocyClient) -> None:
 
         Args:
             ingredient_id: The ingredient's id from get_recipes(details=True)
+            product_name: Replace the ingredient's product with this one;
+                          it must match exactly or nearly. Without amount,
+                          the current amount and unit stay (200 g butter
+                          becomes 200 g margarine)
+            product_id: New product by ID
             amount: New amount, in the given unit or else the ingredient's
                     current unit; converted to the product's stock unit
             unit_name: New unit by name (or qu_id). Without amount, the
-                       quantity stays and is shown in the new unit
+                       quantity stays and is shown in the new unit;
+                       together with a new product, amount is required
             qu_id: New unit by ID
             note: New note; "" clears it
             ingredient_group: New group; "" clears it
@@ -709,7 +717,8 @@ def register(mcp: FastMCP, client: GrocyClient) -> None:
         Returns:
             status, ingredient_id, product_id, product_name, stock_amount,
             stock_unit_name and updated_fields; an error with valid_units
-            when the unit has no conversion to the stock unit.
+            when the unit has no conversion to the (new) product's stock
+            unit, or with matches when the product name is ambiguous.
         """
         try:
             position = client.get(f"/api/objects/recipes_pos/{ingredient_id}")
@@ -717,6 +726,13 @@ def register(mcp: FastMCP, client: GrocyClient) -> None:
             return {"status": "error", "error": f"Ingredient {ingredient_id}: {exc}"}
 
         payload: dict[str, Any] = {}
+        old_product_id = int(position["product_id"])
+        if product_name or product_id is not None:
+            resolved_product = _resolve_product(client, product_id, product_name)
+            if not resolved_product["ok"]:
+                return {"status": "error", **resolution_error(resolved_product)}
+            payload["product_id"] = int(resolved_product["id"])
+        new_product_id = payload.get("product_id", old_product_id)
         resolved_unit = {"id": None}
         if unit_name or qu_id is not None:
             resolved_unit = _resolve_unit_id(client, qu_id, unit_name)
@@ -726,9 +742,30 @@ def register(mcp: FastMCP, client: GrocyClient) -> None:
         if amount is not None and amount <= 0:
             return {"status": "error", "error": "amount must be greater than 0"}
 
-        product_id = int(position["product_id"])
-        if amount is None and not payload:
-            product = client.get(f"/api/objects/products/{product_id}")
+        if amount is None and new_product_id != old_product_id:
+            # The stored amount is in the old product's stock unit, except with
+            # "only check a single unit in stock", which keeps it as entered.
+            as_entered = bool(position.get("only_check_single_unit_in_stock"))
+            if not as_entered:
+                old_product = client.get(f"/api/objects/products/{old_product_id}")
+                amount = convert(
+                    conversion_factors(client, old_product_id),
+                    old_product_id,
+                    float(position.get("amount") or 0),
+                    int(old_product["qu_id_stock"]),
+                    int(position["qu_id"]),
+                )
+            if "qu_id" in payload or (amount is None and not as_entered):
+                return {
+                    "status": "error",
+                    "error": "The current amount cannot be kept for the new product",
+                    "suggestion": "Pass amount and unit_name along with the product",
+                }
+            if amount is not None:
+                # 250.00000000001 g would count as missing with 250 g in stock.
+                amount = round(amount, 8)
+        if amount is None and "qu_id" not in payload:
+            product = client.get(f"/api/objects/products/{new_product_id}")
             converted = {
                 "product": product,
                 "stock_amount": float(position.get("amount") or 0),
@@ -738,7 +775,7 @@ def register(mcp: FastMCP, client: GrocyClient) -> None:
             # Converting the new amount (or 1 of a new unit) checks the unit.
             converted = _ingredient_amount(
                 client,
-                product_id,
+                new_product_id,
                 amount if amount is not None else 1,
                 resolved_unit["id"] or position.get("qu_id"),
             )
@@ -760,7 +797,8 @@ def register(mcp: FastMCP, client: GrocyClient) -> None:
                 "status": "error",
                 "error": "No fields to update",
                 "suggestion": (
-                    "Provide amount, unit_name, note, ingredient_group or optional"
+                    "Provide product_name, amount, unit_name, note, "
+                    "ingredient_group or optional"
                 ),
             }
 
