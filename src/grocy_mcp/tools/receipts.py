@@ -250,6 +250,37 @@ def _plan(client: GrocyClient, store: str, total: float, lines: list[ReceiptLine
                 "does not support: set skip true and book it by hand"
             )
             continue
+        if not int(product.get("active") or 0):
+            entry["issue"] = (
+                f"{product['name']} is inactive: assign another product, or ask the user "
+                "to activate it in Grocy"
+            )
+            continue
+        if int(product.get("no_own_stock") or 0):
+            issue = (
+                f"{product['name']} is a parent product without own stock: assign one of "
+                "its children or a new one"
+            )
+            if own_alias is not None:
+                issue += (
+                    " and first remove this text's alias from the parent with "
+                    f"remove_product_barcode(barcode={own_alias['barcode']!r})"
+                )
+                size = float(own_alias.get("amount") or 0)
+                if size and line.unit == "piece":
+                    issue += (
+                        f"; it remembered {size:g} {unit_name(own_alias.get('qu_id') or stock_qu)}"
+                        " per article: pass amount = quantity x that, and its note"
+                    )
+            entry.update(
+                issue=issue,
+                candidates=[
+                    {"id": p["id"], "name": p["name"]}
+                    for p in products.values()
+                    if p.get("parent_product_id") == pid and int(p.get("active") or 0)
+                ],
+            )
+            continue
 
         amount: float | None = line.amount
         if amount is None and line.unit == "kg":
@@ -511,8 +542,9 @@ def register(mcp: FastMCP, client: GrocyClient) -> None:
             up to 3 similar products), "needs_conversion" (weight line
             without a real kg conversion, or an alias whose package size is
             in a unit without a real conversion to the stock unit) or
-            "skipped". issue explains every line that blocks booking; warning
-            flags a line that books but may need a package size.
+            "skipped". issue explains every line that blocks booking; for a
+            parent product without own stock, candidates lists its children.
+            warning flags a line that books but may need a package size.
             store_exists: whether Grocy already has this store
             (purchase_receipt creates it otherwise). error: set when the store
             is empty.

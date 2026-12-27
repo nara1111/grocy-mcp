@@ -509,6 +509,87 @@ async def test_alias_of_another_product_blocks_assignment(
     assert plan["ok"] is True, plan
 
 
+@pytest.mark.parametrize("known_alias", [False, True])
+async def test_parent_without_own_stock_offers_its_children(
+    call_tool, api_get, api_post, client, make_product, store, known_alias
+):
+    flour = make_product("Flour", stock_unit="g")
+    rye = make_product("Rye flour", stock_unit="g", parent_id=int(flour["id"]))
+    oats = make_product("Oats", stock_unit="g")
+    client.put(
+        f"/api/objects/products/{flour['id']}", json={"no_own_stock": 1}
+    ).raise_for_status()
+    alias = alias_for(store, "FLOUR 1KG")
+    line = {"text": "FLOUR 1KG", "price": 1.5, "amount": 1000}
+    oat_line = {"text": "OATS", "price": 1.0, "amount": 500, "product_name": oats["name"]}
+    requests = [
+        {**line, "product_name": flour["name"]},
+        {**line, "product_id": flour["id"]},
+    ]
+    if known_alias:
+        api_post(
+            "/api/objects/product_barcodes",
+            {
+                "product_id": flour["id"],
+                "barcode": alias,
+                "qu_id": flour["qu_id_stock"],
+                "amount": 1000,
+            },
+        )
+        requests.append(line)
+
+    for request in requests:
+        rejected = await call_tool(
+            "purchase_receipt", store=store, total=2.5, lines=[oat_line, request]
+        )
+        assert rejected["status"] == "rejected", rejected
+        parent_line = _line(rejected, 2)
+        assert f"{flour['name']} is a parent product" in parent_line["issue"]
+        assert parent_line["candidates"] == [{"id": rye["id"], "name": rye["name"]}]
+        assert "learns_alias" not in parent_line
+        assert ("remove_product_barcode" in parent_line["issue"]) is known_alias
+        assert ("remembered 1000 g per article" in parent_line["issue"]) is known_alias
+    assert _stock(api_get, oats["id"]) == []
+    assert len(_barcodes(api_get, flour["id"])) == known_alias
+
+    lines = [oat_line, {**line, "product_name": rye["name"]}]
+    if known_alias:
+        # The old alias still blocks learning; the issue names the way out.
+        plan = await call_tool("check_receipt", store=store, total=2.5, lines=lines)
+        assert "remove_product_barcode" in _line(plan, 2)["issue"], plan
+        removed = await call_tool("remove_product_barcode", barcode=alias)
+        assert removed["status"] == "success", removed
+    result = await call_tool("purchase_receipt", store=store, total=2.5, lines=lines)
+    assert result["status"] == "booked", result
+    assert sum(float(e["amount"]) for e in _stock(api_get, rye["id"])) == 1000
+    assert [b["barcode"] for b in _barcodes(api_get, rye["id"])] == [alias]
+
+
+async def test_inactive_product_blocks_the_receipt(
+    call_tool, api_get, api_post, client, make_product, store
+):
+    oats = make_product("Oats", stock_unit="g")
+    muesli = make_product("Muesli", stock_unit="g")
+    api_post(
+        "/api/objects/product_barcodes",
+        {"product_id": muesli["id"], "barcode": alias_for(store, "MUESLI")},
+    )
+    client.put(f"/api/objects/products/{muesli['id']}", json={"active": 0}).raise_for_status()
+    oat_line = {"text": "OATS", "price": 1.0, "amount": 500, "product_name": oats["name"]}
+    line = {"text": "MUESLI", "price": 2.0, "amount": 750}
+    for request in (
+        line,
+        {**line, "product_id": muesli["id"]},
+        {**line, "product_name": muesli["name"]},
+    ):
+        result = await call_tool(
+            "purchase_receipt", store=store, total=3.0, lines=[oat_line, request]
+        )
+        assert result["status"] == "rejected", result
+        assert "is inactive" in _line(result, 2)["issue"]
+    assert _stock(api_get, oats["id"]) == []
+
+
 async def test_shopping_list_reduced_and_deleted_including_parent(
     call_tool, api_get, api_post, api_delete, make_product, store
 ):

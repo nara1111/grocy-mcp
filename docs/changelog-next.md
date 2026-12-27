@@ -15,3 +15,7 @@ they have an entry: `Added`, `Changed`, `Fixed`, `Removed`, `Internal`.
 
 - Skills: `grocy-product-management` reminds the user to reset the quick consume and quick open amounts after a stock unit change, because Grocy converts them too (1 g becomes 0.004 jar).
 - Receipt import: `purchase_receipt` puts the note of the matched receipt alias before the receipt note on the stock entry (`organic, 400 g jar · REWE 2026-01-15`) and saves the last price per purchase unit on matched and newly learned aliases. Thanks to @Sinkleberg (#55).
+
+### Fixed
+
+- Receipt import: a line resolved to a parent product without own stock gets an `issue` with the parent's children as `candidates`, instead of failing in Grocy after half of the receipt is booked. A line of an inactive product gets an `issue` too (#40).
