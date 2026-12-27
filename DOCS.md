@@ -5,7 +5,7 @@ AI agents interact with your Grocy ERP instance via natural language.
 
 ## Prerequisites
 
-- A running **Grocy** instance (v4.0+) — either the community
+- A running **Grocy** instance (tested with 4.7.1) — either the community
   [Grocy add-on](https://github.com/hassio-addons/addon-grocy) or a standalone
   Docker deployment
 - An API key generated in Grocy: **Settings → Manage API keys → Add**

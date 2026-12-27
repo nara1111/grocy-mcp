@@ -103,7 +103,7 @@ Agent:
        {"amount": 200, "product_name": "Guanciale", "unit_name": "g"},
        {"amount": 4, "product_name": "Egg Yolks", "unit_name": "Piece"},
        {"amount": 100, "product_name": "Pecorino Romano", "unit_name": "g"},
-       {"amount": 1, "product_name": "Black Pepper", "unit_name": "Piece", "note": "to taste"},
+       {"amount": 1, "product_name": "Black Pepper", "unit_name": "g", "optional": true, "note": "to taste"},
      ],
    )
    → returns recipe_id=42 and one result per ingredient
@@ -174,7 +174,7 @@ Common patterns:
 - "200g pasta" → amount=200, unit="g", item="pasta"
 - "2 eggs" → amount=2, unit="Piece", item="eggs"
 - "1 can tomatoes" → amount=1, unit="can", item="tomatoes"
-- "salt to taste" → amount=1, unit="Piece", item="salt", note="to taste"
+- "salt to taste" → amount=1, unit="g", item="salt", optional=true, note="to taste" (keep the amount small: cooking the recipe books it out of stock)
 
 ### Step 2: Match to Product
 
