@@ -6,6 +6,11 @@ and move into `CHANGELOG.md` as a version section when the release is cut
 (ADR-058, `grocy-mcp-build-release` skill). Sections, in this order, only when
 they have an entry: `Added`, `Changed`, `Fixed`, `Removed`, `Internal`.
 
+### Added
+
+- Receipt import: receipt lines take a `note` with the brand or variety. It goes on the stock entry and is remembered with the receipt alias, so the next receipt sets it on its own; `check_receipt` shows it per line. Known aliases without a note get one the same way, existing notes stay (#63).
+- Skills: `grocy-receipt-import` sets the note from what the user says or the receipt text makes clear.
+
 ### Changed
 
 - Skills: `grocy-product-management` reminds the user to reset the quick consume and quick open amounts after a stock unit change, because Grocy converts them too (1 g becomes 0.004 jar).

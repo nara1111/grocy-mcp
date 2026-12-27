@@ -30,6 +30,11 @@ reused on every later receipt. The question is where Grocy keeps it.
    stays store-neutral. A deterministic per-store parser follows only when usage
    or error rates justify it.
 
+3. **The barcode's `note` holds the brand or variety.** Receipt import copies it
+   onto the stock entry, before the receipt note. A line's own `note` wins for
+   that entry and is saved on the alias only when the alias has none, so a
+   receipt never overwrites a note the household set.
+
 ## Considered Options
 
 - **Product userfield with a list of texts**: not searchable through Grocy's API,

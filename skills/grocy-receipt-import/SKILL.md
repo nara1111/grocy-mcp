@@ -25,12 +25,12 @@ Load the **grocy-household-profile** skill for: locations, quantity units and ty
 
 ## Available MCP Tools
 
-- `check_receipt(store=..., total=..., lines=[...])` — resolves every line, computes the stock amount it adds and checks the sum. Changes nothing. Returns `ok`, `sum` (`difference` = total − sum of all lines), `counts` and per line `status`: `alias` (known), `assigned` (you gave the product; `learns_alias` shows the alias that will be remembered), `unknown` (with up to 3 `candidates`), `needs_conversion` (a weight line whose product has no real kg conversion, or a known line whose remembered package size is in a unit without a real conversion to the stock unit) or `skipped`. `issue` explains every line that blocks booking; `warning` marks a line that books 1 per piece because its package size is unknown. `store_exists` says whether Grocy knows the store yet (`purchase_receipt` creates it).
+- `check_receipt(store=..., total=..., lines=[...])` — resolves every line, computes the stock amount it adds and checks the sum. Changes nothing. Returns `ok`, `sum` (`difference` = total − sum of all lines), `counts` and per line `status`: `alias` (known), `assigned` (you gave the product; `learns_alias` shows the alias that will be remembered), `unknown` (with up to 3 `candidates`), `needs_conversion` (a weight line whose product has no real kg conversion, or a known line whose remembered package size is in a unit without a real conversion to the stock unit) or `skipped`. `note` is the brand or variety the stock entry will get, null when none is known. `issue` explains every line that blocks booking; `warning` marks a line that books 1 per piece because its package size is unknown. `store_exists` says whether Grocy knows the store yet (`purchase_receipt` creates it).
 - `purchase_receipt(store=..., total=..., lines=[...], note=..., document_id=...)` — books all product lines, learns the aliases of assigned lines, reduces the shopping list. Books **nothing** if any line has an issue or the sum is off (`status: "rejected"`). `document_id` (only when the lines came from a document upload) deletes that upload once the receipt is booked; on `rejected` or `partial` it stays, and an unknown id does not stop the booking (`document_upload.error`).
 - `list_document_uploads()` — the PDFs the user uploaded on the scanner page (`id`, `file_name`, `uploaded_at`, `read_at`: null until read, `first_line`, `pages`, `chars`), newest first.
 - `get_document_upload(id=...)` — the text of one upload, pages under `--- page N ---` separators, and marks it read. Cut at 100 000 characters with `truncated: true`.
 - `get_products(query=...)` — search similar products before proposing a new one; the matches are in `items`.
-- `create_product(...)`, `create_quantity_unit_conversion(...)`, `remove_product_barcode(barcode=...)` — see grocy-product-management.
+- `create_product(...)`, `create_quantity_unit_conversion(...)`, `add_product_barcode(...)`, `remove_product_barcode(barcode=...)` — see grocy-product-management.
 
 Each line is an object:
 
@@ -42,6 +42,7 @@ Each line is an object:
 | `unit` | `"piece"` (default) or `"kg"` for lines sold by weight. |
 | `product_name` / `product_id` | Only for lines check_receipt reported as `unknown`: the Grocy product the user chose. |
 | `amount` | Optional total stock amount of the line in the product's stock unit (e.g. `12000` for 12 × 1 l when milk is stocked in ml). Use it when you assign a packaged product, so the alias remembers the package size. |
+| `note` | Brand or variety of the article, e.g. `"dark, 70 %"`. It goes on the stock entry and is remembered with the receipt alias, unless the alias has a note already. See Step 3. |
 | `skip` | `true` for deposit, service fee and discount lines. Their price still counts for the sum. |
 | `remember_alias` | `false` for generic texts that name no product (see below). |
 
@@ -103,7 +104,7 @@ SUMME                   EUR      10,62
 Build all lines and call `check_receipt(store="REWE", total=..., lines=[...])`.
 
 - `sum.ok` false: you misread a line. Re-read the receipt (a missed line, a `Stk` total, a comma) and check again. Don't ask the user about the sum unless you can't find the error.
-- `ok` true and no line has a `warning`: book right away (Step 3.4) without asking anything. Otherwise go to Step 2.
+- `ok` true and no line has a `warning`: book right away (Step 3.5) without asking anything, with `note` set where Step 3.3 allows it. Otherwise go to Step 2.
 
 ### Step 2: Ask once, in one numbered message
 
@@ -132,8 +133,9 @@ User: "2 yes, 5 about 3 per kg, 8 ok, 12 yes, 16 was chocolate"
 
 1. Create what the user confirmed: `create_product(..., qu_stock_name="can")` and `create_quantity_unit_conversion(product_name="Chickpeas", from_unit_name="can", to_unit_name="g", factor=400)` for a new packaged product, `create_quantity_unit_conversion(product_name="Zucchini", from_unit_name="kg", to_unit_name="piece", factor=3)` for a weight line. `create_quantity_unit_conversion` also corrects an existing 1:1 placeholder.
 2. Set `product_name` on the assigned lines (and `remember_alias: false` on generic ones).
-3. `check_receipt` again and look at `amount` and `unit_name` of the assigned lines: they must be plausible ("1 can Chickpeas", "500 g Flour", not "1 g").
-4. When `ok` is true: `purchase_receipt(store="REWE", total=..., lines=[...], note="REWE 2026-01-15")` with the same lines.
+3. Set `note` on lines whose product is broader than the article, so varieties can be told apart in stock: the user says "0 was the dark chocolate" → product Chocolate, `note: "dark"`. Do it for known lines with `note` null too, when the printed text makes the variety clear (`CHOC CARAMEL` on Chocolate → `"caramel"`). Write it in the household's language. Leave it empty when you would have to guess, and never ask only for a note.
+4. `check_receipt` again and look at `amount` and `unit_name` of the assigned lines: they must be plausible ("1 can Chickpeas", "500 g Flour", not "1 g").
+5. When `ok` is true: `purchase_receipt(store="REWE", total=..., lines=[...], note="REWE 2026-01-15")` with the same lines.
 
 An `issue` saying the alias belongs to another product means the line was assigned differently before. Ask which is right: keep the old one (drop `product_name`), book this once with `remember_alias: false`, or move it with `remove_product_barcode(barcode="rewe:...")` and book again.
 
@@ -160,6 +162,7 @@ Not booked: deposit 0.25, service fee 1.50.
 | Same text twice on one receipt | pass both lines; assign both if unknown. Two different products for the same text: `remember_alias: false` on one |
 | `issue` mentions tare weight | the product is weighed with its container; `skip: true` and book it with the user by hand |
 | Line for a product sold by weight but stocked in g | conversion factor 1000, no question |
+| User names or corrects the variety of a known line | `add_product_barcode(barcode="rewe:<text>", product_id=..., note="dark")`; later receipts use it |
 | User says a known line is wrong | `remove_product_barcode(barcode="rewe:<text>")`, then assign anew |
 
 ## Credits

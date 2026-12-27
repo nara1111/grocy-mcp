@@ -71,6 +71,13 @@ class ReceiptLine(BaseModel):
         "e.g. 12000 for 12 cartons of 1000 ml. Overrides the computed amount. "
         "Usually left empty.",
     )
+    note: str = Field(
+        "",
+        description="Brand or variety of the article, e.g. 'dark, 70 %', as the user "
+        "or the printed text names it. Goes on the stock entry and is remembered "
+        "with the receipt alias unless that has a note already. Leave empty if "
+        "unknown.",
+    )
     skip: bool = Field(
         False,
         description="True for lines that are no product: deposit, service fee, "
@@ -226,6 +233,11 @@ def _plan(client: GrocyClient, store: str, total: float, lines: list[ReceiptLine
 
         pid, stock_qu = product["id"], product["qu_id_stock"]
         entry.update(product_id=pid, product_name=product["name"], unit_name=unit_name(stock_qu))
+        own_alias = alias_row if alias_row is not None and alias_row["product_id"] == pid else None
+        line_note = line.note.strip()
+        entry["note"] = line_note or str((own_alias or {}).get("note") or "").strip() or None
+        if line_note and line.remember_alias:
+            entry["_alias_note"] = line_note
         if line.quantity <= 0 or (line.amount is not None and line.amount <= 0):
             entry["issue"] = "quantity and amount must be positive"
             continue
@@ -314,9 +326,9 @@ def _plan(client: GrocyClient, store: str, total: float, lines: list[ReceiptLine
         entry["amount"] = round(amount, 4)
         entry["_qu"] = stock_qu
         entry["_price"] = line.price / amount
-        if alias_row is not None and alias_row["product_id"] == pid:
-            entry["_matched_alias"] = alias_row
-            entry["_receipt_alias"] = alias_row["barcode"]
+        if own_alias is not None:
+            entry["_matched_alias"] = own_alias
+            entry["_receipt_alias"] = own_alias["barcode"]
         elif "_learn" in entry:
             entry["_receipt_alias"] = entry["_learn"]
         if "_receipt_alias" in entry:
@@ -367,7 +379,7 @@ def _counts(planned: list[dict[str, Any]]) -> dict[str, int]:
 def _record_aliases(
     client: GrocyClient, booked: list[dict[str, Any]], store_id: int
 ) -> tuple[list[dict[str, Any]], list[dict[str, str]]]:
-    """Record alias prices for the lines that made it into stock."""
+    """Record alias prices and missing alias notes for the lines that made it into stock."""
     groups: dict[str, list[dict[str, Any]]] = {}
     for entry in booked:
         if alias := entry.get("_receipt_alias"):
@@ -375,16 +387,17 @@ def _record_aliases(
 
     learned, errors = [], []
     for entries in groups.values():
-        # Keep the first line's package size and the last booked line's price.
+        # Keep the first line's package size, the first note and the last booked line's price.
         first = entries[0]
         alias = first["_receipt_alias"]
         last_price = entries[-1]["_purchase_unit_price"]
+        note = next((e["_alias_note"] for e in entries if "_alias_note" in e), None)
         try:
             if matched := first.get("_matched_alias"):
-                client.put(
-                    f"/api/objects/product_barcodes/{matched['id']}",
-                    {"last_price": last_price},
-                )
+                changes = {"last_price": last_price}
+                if note and not str(matched.get("note") or "").strip():
+                    changes["note"] = note
+                client.put(f"/api/objects/product_barcodes/{matched['id']}", changes)
                 continue
             body = {
                 "product_id": first["product_id"],
@@ -395,6 +408,8 @@ def _record_aliases(
             }
             if "_alias_amount" in first:
                 body["amount"] = round(first["_alias_amount"], 4)
+            if note:
+                body["note"] = note
             client.post("/api/objects/product_barcodes", body)
             learned.append({"alias": alias, "product_name": first["product_name"]})
         except Exception as e:
@@ -488,8 +503,9 @@ def register(mcp: FastMCP, client: GrocyClient) -> None:
             difference means a line or price is missing.
             counts: number of lines per status.
             lines: per line (numbered from 1): line, text, status and, for
-            product lines, product_id, product_name, amount and unit_name
-            (stock amount and unit to be booked). status is "alias" (known
+            product lines, product_id, product_name, note (brand or variety
+            from the line or its alias, null if neither has one), amount and
+            unit_name (stock amount and unit to be booked). status is "alias" (known
             text), "assigned" (product given on the line; learns_alias names
             the alias purchase_receipt will remember), "unknown" (candidates:
             up to 3 similar products), "needs_conversion" (weight line
@@ -530,14 +546,16 @@ def register(mcp: FastMCP, client: GrocyClient) -> None:
         status "rejected" with the same per-line result as check_receipt.
         Otherwise each line is booked with its price, the store (created if
         needed), and the product's default best-before date and location.
-        Each stock entry combines its matching receipt alias note (if any)
-        and the receipt note, in that order, separated by " · " when both
-        are present. Assigned lines learn a receipt alias without a note
-        (unless remember_alias is false). After booking, matched and newly
-        learned receipt aliases store last_price per purchase unit (line
-        price divided by receipt quantity). Bought amounts are subtracted
-        from the shopping list, including items of a parent product; items
-        that reach 0 are deleted.
+        Each stock entry combines the line's note (or, without one, the note
+        of its receipt alias) and the receipt note, in that order, separated
+        by " · " when both are present. Assigned lines learn a receipt alias
+        with the line's note (unless remember_alias is false). A known alias
+        without a note gets the line's note; an existing alias note is never
+        overwritten (add_product_barcode changes it). After booking, matched
+        and newly learned receipt aliases store last_price per purchase unit
+        (line price divided by receipt quantity). Bought amounts are
+        subtracted from the shopping list, including items of a parent
+        product; items that reach 0 are deleted.
 
         Args:
             store: Store name as the household calls it, e.g. "REWE"
@@ -587,8 +605,7 @@ def register(mcp: FastMCP, client: GrocyClient) -> None:
                     "price": entry["_price"],
                     "shopping_location_id": shop["id"],
                 }
-                matched = entry.get("_matched_alias") or {}
-                stock_note = " · ".join(part for part in (matched.get("note"), note) if part)
+                stock_note = " · ".join(part for part in (entry["note"], note) if part)
                 if stock_note:
                     body["note"] = stock_note
                 client.post(f"/api/stock/products/{entry['product_id']}/add", body)

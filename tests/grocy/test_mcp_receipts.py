@@ -255,6 +255,97 @@ async def test_assigned_line_learns_alias_and_next_receipt_resolves_it(
     assert len(_barcodes(api_get, milk["id"])) == 1
 
 
+async def test_line_note_is_learned_with_the_alias_and_used_by_the_next_receipt(
+    call_tool, api_get, make_product, store
+):
+    chocolate = make_product("Chocolate")
+    line = {
+        "text": "CHOC 0",
+        "price": 1.50,
+        "product_name": chocolate["name"],
+        "note": " dark, 70 % ",
+    }
+    plan = await call_tool("check_receipt", store=store, total=1.5, lines=[line])
+    assert plan["ok"] is True, plan
+    assert _line(plan, 1)["note"] == "dark, 70 %"
+    assert _barcodes(api_get, chocolate["id"]) == []
+
+    first = await call_tool(
+        "purchase_receipt", store=store, total=1.5, lines=[line], note="Shop 2026-01-02"
+    )
+    assert first["status"] == "booked", first
+    [barcode] = _barcodes(api_get, chocolate["id"])
+    assert barcode["note"] == "dark, 70 %"
+
+    known = {"text": "CHOC 0", "price": 1.50}
+    plan = await call_tool("check_receipt", store=store, total=1.5, lines=[known])
+    assert _line(plan, 1)["note"] == "dark, 70 %"
+    second = await call_tool(
+        "purchase_receipt", store=store, total=1.5, lines=[known], note="Shop 2026-01-09"
+    )
+    assert second["status"] == "booked", second
+    assert {e["note"] for e in _stock(api_get, chocolate["id"])} == {
+        "dark, 70 % · Shop 2026-01-02",
+        "dark, 70 % · Shop 2026-01-09",
+    }
+
+
+@pytest.mark.parametrize(
+    ("alias_note", "remember", "saved"),
+    [
+        (None, True, "caramel"),
+        (None, False, None),
+        ("milk", True, "milk"),
+    ],
+)
+async def test_line_note_on_known_alias_fills_only_a_missing_note(
+    call_tool, api_get, api_post, make_product, store, alias_note, remember, saved
+):
+    chocolate = make_product("Chocolate")
+    body = {
+        "product_id": chocolate["id"],
+        "barcode": alias_for(store, "CHOC CAR"),
+        "qu_id": chocolate["qu_id_stock"],
+        "amount": 1,
+    }
+    if alias_note:
+        body["note"] = alias_note
+    api_post("/api/objects/product_barcodes", body)
+    line = {"text": "CHOC CAR", "price": 1.50, "remember_alias": remember}
+
+    plan = await call_tool("check_receipt", store=store, total=1.5, lines=[line])
+    assert _line(plan, 1)["note"] == alias_note
+
+    result = await call_tool(
+        "purchase_receipt", store=store, total=1.5, lines=[{**line, "note": "caramel"}]
+    )
+    assert result["status"] == "booked", result
+    [entry] = _stock(api_get, chocolate["id"])
+    assert entry["note"] == "caramel"
+    [barcode] = _barcodes(api_get, chocolate["id"])
+    assert (barcode["note"] or None) == saved
+
+
+async def test_line_note_without_remembered_alias_only_marks_the_stock_entry(
+    call_tool, api_get, make_product, store
+):
+    chocolate = make_product("Chocolate")
+    line = {
+        "text": "VARIOUS KINDS",
+        "price": 1.50,
+        "product_name": chocolate["name"],
+        "note": "hazelnut",
+        "remember_alias": False,
+    }
+    result = await call_tool(
+        "purchase_receipt", store=store, total=1.5, lines=[line], note="Shop 2026-01-02"
+    )
+    assert result["status"] == "booked", result
+    [entry] = _stock(api_get, chocolate["id"])
+    assert entry["note"] == "hazelnut · Shop 2026-01-02"
+    assert _barcodes(api_get, chocolate["id"]) == []
+
+
 async def test_piece_line_without_alias_uses_purchase_conversion(
     call_tool, make_product, store
 ):
