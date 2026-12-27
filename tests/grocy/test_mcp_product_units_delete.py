@@ -1,10 +1,12 @@
-"""update_product unit changes and delete_product."""
+"""update_product unit changes, delete_product and merge_products."""
 
 from __future__ import annotations
 
 from typing import Any
 
 import pytest
+
+from grocy_mcp.client import GrocyAPIError, GrocyClient
 
 
 def _unit_ids(api_get) -> dict[str, int]:
@@ -266,3 +268,177 @@ async def test_delete_product_names_references_and_force_deletes(
         == 404
     )
     assert api_get(f"/api/objects/products/{child['id']}")["parent_product_id"] is None
+
+
+def _rows(api_get, entity: str, pid: int) -> list[dict[str, Any]]:
+    return api_get(f"/api/objects/{entity}", params={"query[]": f"product_id={pid}"})
+
+
+def _factors(api_get, pid: int) -> set[tuple[int, int, float]]:
+    return {
+        (c["from_qu_id"], c["to_qu_id"], float(c["factor"]))
+        for c in _rows(api_get, "quantity_unit_conversions", pid)
+    }
+
+
+@pytest.mark.asyncio
+async def test_merge_products_moves_everything(
+    call_tool, api_get, api_post, api_put, api_delete, client, make_product, name_factory
+):
+    units = _unit_ids(api_get)
+    keep = make_product(units["g"], prefix="Oat flakes")
+    remove = make_product(units["g"], prefix="Rolled oats")
+    for product in (keep, remove):
+        # Both get Grocy's 1:1 conversion, over which Grocy's own merge fails.
+        api_put(f"/api/objects/products/{product['id']}", {"qu_id_purchase": units["pack"]})
+    api_post(f"/api/stock/products/{keep['id']}/add", {"amount": 100})
+    api_post(
+        f"/api/stock/products/{remove['id']}/add",
+        {"amount": 500, "best_before_date": "2031-05-01", "price": 0.004},
+    )
+    api_post(f"/api/stock/products/{remove['id']}/open", {"amount": 500})
+    code = name_factory("merge-code")
+    api_post(
+        "/api/objects/product_barcodes",
+        {"product_id": remove["id"], "barcode": code, "qu_id": units["g"], "amount": 500, "note": "whole grain"},
+    )
+    recipe = int(
+        api_post("/api/objects/recipes", {"name": name_factory("Porridge")})["created_object_id"]
+    )
+    try:
+        for product, amount in ((keep, 20), (remove, 80)):
+            api_post(
+                "/api/objects/recipes_pos",
+                {"recipe_id": recipe, "product_id": product["id"], "amount": amount, "qu_id": units["g"]},
+            )
+        journal = [r["id"] for p in (keep, remove) for r in _rows(api_get, "stock_log", p["id"])]
+
+        result = await call_tool(
+            "merge_products",
+            keep_product_name=keep["name"],
+            remove_product_name=remove["name"],
+        )
+
+        assert result == {
+            "status": "success",
+            "kept": keep,
+            "removed": remove,
+        }
+        assert client.get(f"/api/objects/products/{remove['id']}").status_code == 404
+        moved = next(r for r in _rows(api_get, "stock", keep["id"]) if r["amount"] == 500)
+        assert (moved["best_before_date"], moved["price"], moved["open"]) == ("2031-05-01", 0.004, 1)
+        assert api_get(f"/api/stock/products/{keep['id']}")["stock_amount"] == 600
+        assert sorted(r["id"] for r in _rows(api_get, "stock_log", keep["id"])) == sorted(journal)
+        barcode = _rows(api_get, "product_barcodes", keep["id"])[0]
+        assert (barcode["barcode"], barcode["amount"], barcode["note"]) == (code, 500, "whole grain")
+        assert sorted(r["amount"] for r in _rows(api_get, "recipes_pos", keep["id"])) == [20, 80]
+        assert _factors(api_get, keep["id"]) == {
+            (units["pack"], units["g"], 1.0),
+            (units["g"], units["pack"], 1.0),
+        }
+    finally:
+        api_delete(f"/api/objects/recipes/{recipe}")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "kept, removed",
+    [
+        # 1 g is Grocy's 1:1 placeholder; 0.5 kg reaches g through kg -> g.
+        ((500, "g"), (1, "g")),
+        ((500, "g"), (500, "g")),
+        ((0.5, "kg"), (1, "g")),
+        ((0.5, "kg"), (500, "g")),
+    ],
+)
+async def test_merge_products_keeps_the_real_conversion(
+    call_tool, api_get, api_post, make_product, kept, removed
+):
+    units = _unit_ids(api_get)
+    keep, remove = make_product(units["g"]), make_product(units["g"])
+    for product, (factor, unit) in ((keep, kept), (remove, removed)):
+        for from_unit, to_unit, value in (("pack", unit, factor), ("kg", "g", 1000)):
+            api_post(
+                "/api/objects/quantity_unit_conversions",
+                {
+                    "product_id": product["id"],
+                    "from_qu_id": units[from_unit],
+                    "to_qu_id": units[to_unit],
+                    "factor": value,
+                },
+            )
+
+    result = await call_tool(
+        "merge_products", keep_product_id=keep["id"], remove_product_id=remove["id"]
+    )
+
+    assert result["status"] == "success", result
+    resolved = {
+        (r["from_qu_id"], r["to_qu_id"]): r["factor"]
+        for r in _rows(api_get, "quantity_unit_conversions_resolved", keep["id"])
+    }
+    assert resolved[units["pack"], units["g"]] == 500
+    assert resolved[units["g"], units["pack"]] == 0.002
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "case", ["stock unit", "package size", "placeholder", "child", "inactive", "same", "grocy error"]
+)
+async def test_merge_products_refused_changes_nothing(
+    call_tool, api_get, api_post, api_put, make_product, monkeypatch, case
+):
+    units = _unit_ids(api_get)
+    keep = make_product(units["g"], prefix="Passata")
+    remove = make_product(units["pack" if case == "stock unit" else "g"], prefix="Tomato puree")
+    child = make_product(units["g"], prefix="Chunky passata")
+    kept_factor = {"package size": 400, "placeholder": 1}.get(case, 500)
+    for product, factor in ((keep, kept_factor), (remove, 500)):
+        api_post(
+            "/api/objects/quantity_unit_conversions",
+            {"product_id": product["id"], "from_qu_id": units["pack"], "to_qu_id": units["g"], "factor": factor},
+        )
+    api_post(f"/api/stock/products/{remove['id']}/add", {"amount": 3})
+    if case == "child":
+        api_put(f"/api/objects/products/{child['id']}", {"parent_product_id": remove["id"]})
+    elif case == "inactive":
+        api_put(f"/api/objects/products/{keep['id']}", {"active": 0})
+    elif case == "grocy error":
+        post = GrocyClient.post
+
+        def failing_merge(self, path, body):
+            if "/merge/" in path:
+                raise GrocyAPIError("database is locked", request=None, response=None)  # type: ignore[arg-type]
+            return post(self, path, body)
+
+        monkeypatch.setattr(GrocyClient, "post", failing_merge)
+
+    def state() -> list[Any]:
+        return [
+            (
+                api_get(f"/api/objects/products/{p['id']}"),
+                _rows(api_get, "stock", p["id"]),
+                _factors(api_get, p["id"]),
+            )
+            for p in (keep, remove, child)
+        ]
+
+    before = state()
+    result = await call_tool(
+        "merge_products",
+        keep_product_id=keep["id"],
+        remove_product_id=keep["id"] if case == "same" else remove["id"],
+    )
+
+    assert result["status"] == "error", result
+    expected = {
+        "stock unit": "is stocked in g",
+        "package size": "1 pack is 400 g",
+        "placeholder": "1 pack is 1 g",
+        "child": child["name"],
+        "inactive": "not two different, active",
+        "same": "not two different, active",
+        "grocy error": "database is locked",
+    }
+    assert expected[case] in result["error"], result
+    assert state() == before

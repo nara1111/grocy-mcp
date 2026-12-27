@@ -25,7 +25,7 @@ from ..utils.resolve import (
 )
 from ..utils.shape import names_by_id
 from ..utils.stores import find_store
-from ..utils.units import conversion_factors, convert
+from ..utils.units import conversion_factors, convert, resolve_conversions
 from .lookups import shape_product
 
 if TYPE_CHECKING:
@@ -724,13 +724,16 @@ def register(mcp: FastMCP, client: GrocyClient) -> None:
         """
         Delete a product, e.g. a duplicate created by mistake.
 
-        Refused while the product has stock: book it to 0 or move it to the
-        product that stays first. Also refused while recipes, shopping list
-        entries, meal plan entries or child products reference it; the
-        result names them. force=True deletes it anyway: Grocy then removes
-        the recipe ingredients, shopping list and meal plan entries with it,
-        and the child products lose their parent. Grocy cannot restore a
-        deleted product. The name must match exactly or nearly.
+        For a duplicate with stock, barcodes or recipes use merge_products,
+        which moves them to the product that stays.
+
+        Refused while the product has stock: book it to 0 first. Also refused
+        while recipes, shopping list entries, meal plan entries or child
+        products reference it; the result names them. force=True deletes it
+        anyway: Grocy then removes the recipe ingredients, shopping list and
+        meal plan entries with it, and the child products lose their parent.
+        Grocy cannot restore a deleted product. The name must match exactly
+        or nearly.
 
         Returns:
             status "success" with the deleted product's id and name, or
@@ -752,8 +755,9 @@ def register(mcp: FastMCP, client: GrocyClient) -> None:
                 "status": "error",
                 "error": f"'{name}' has stock: {_stock_text(total, where, unit)}",
                 "suggestion": (
-                    "Book it to 0 with set_stock_amount, or book it to the product "
-                    "that stays, then delete"
+                    "If it is a duplicate, merge_products moves the stock to the "
+                    "product that stays. Otherwise book it to 0 with "
+                    "set_stock_amount, then delete"
                 ),
             }
 
@@ -801,6 +805,118 @@ def register(mcp: FastMCP, client: GrocyClient) -> None:
         if references:
             result["removed_references"] = references
         return result
+
+    @mcp.tool(annotations=DESTRUCTIVE)
+    def merge_products(
+        keep_product_name: str = "",
+        keep_product_id: int | None = None,
+        remove_product_name: str = "",
+        remove_product_id: int | None = None,
+    ) -> dict[str, Any]:
+        """
+        Merge a duplicate product into the one to keep and delete the duplicate.
+
+        Stock (with its best-before dates, prices and opened state), the
+        stock journal, barcodes, unit conversions, recipe ingredients, meal
+        plan and shopping list entries move to the kept product. Its own
+        settings (name, units, location, parent, minimum stock) stay as they
+        are. Grocy cannot undo a merge, so ask the user first which product
+        to keep. Names must match exactly or nearly.
+
+        Refused, with nothing changed, when the two have different stock
+        units or different real sizes for a unit (1 jar = 400 g and 500 g),
+        when the duplicate has child products or when one of them is inactive.
+
+        Returns:
+            status "success" with kept and removed (id and name), or status
+            "error" with what to do first.
+        """
+        products: list[dict[str, Any]] = []
+        for label, product_name, product_id in (
+            ("keep_product", keep_product_name, keep_product_id),
+            ("remove_product", remove_product_name, remove_product_id),
+        ):
+            resolved = _resolve_product(
+                client, product_name, product_id, entity_label=label, required=True
+            )
+            if not resolved["ok"]:
+                return {"status": "error", **resolution_error(resolved)}
+            products.append(client.get(f"/api/objects/products/{int(resolved['id'])}"))
+        keep, remove = products
+        keep_id, remove_id = int(keep["id"]), int(remove["id"])
+        unit_names = names_by_id(client.get("/api/objects/quantity_units"))
+
+        def refused(error: str, suggestion: str) -> dict[str, Any]:
+            return {"status": "error", "error": error, "suggestion": suggestion}
+
+        if keep_id == remove_id or not (int(keep["active"]) and int(remove["active"])):
+            return refused(
+                f"'{keep['name']}' and '{remove['name']}' are not two different, active products",
+                "Ask the user to activate an inactive one in Grocy first",
+            )
+        if keep["qu_id_stock"] != remove["qu_id_stock"]:
+            return refused(
+                f"'{keep['name']}' is stocked in {unit_names.get(keep['qu_id_stock'])}, "
+                f"'{remove['name']}' in {unit_names.get(remove['qu_id_stock'])}",
+                "Give both the same stock unit first (update_product with qu_stock_name; "
+                "that product must have no stock and needs a conversion between the units)",
+            )
+        children = client.get(
+            "/api/objects/products", params={"query[]": f"parent_product_id={remove_id}"}
+        )
+        if children:
+            return refused(
+                f"'{remove['name']}' has child products: "
+                + ", ".join(sorted(c["name"] for c in children)),
+                "Give them another parent first (update_product with parent_product_name)",
+            )
+
+        # Grocy refuses to merge products that both convert between the same units,
+        # so the duplicate's copies must go. That is safe when its real factors are
+        # the kept product's too; a 1:1 placeholder (ADR-057) of the duplicate gives
+        # way, one of the kept product must be corrected first.
+        factors, placeholders = resolve_conversions(client, keep_id)
+        kept_factors = dict.fromkeys(placeholders, 1.0) | factors
+        for (_, a, b), factor in sorted(
+            conversion_factors(client, remove_id).items(),
+            key=lambda item: item[0][2] != keep["qu_id_stock"],  # name these first
+        ):
+            kept = kept_factors.get((keep_id, a, b), factor)
+            if factor >= 1 and not math.isclose(factor, kept):
+                return refused(
+                    f"1 {unit_names.get(a)} is {kept:g} {unit_names.get(b)} for "
+                    f"'{keep['name']}', but {factor:g} for '{remove['name']}'",
+                    f"Ask the user which is right and set {unit_names.get(a)} -> "
+                    f"{unit_names.get(b)} of the other product with "
+                    "create_quantity_unit_conversion(overwrite=True); its recipe amounts "
+                    "keep their number of stock units, so check them",
+                )
+        dropped = [
+            c
+            for c in client.get(
+                "/api/objects/quantity_unit_conversions",
+                params={"query[]": f"product_id={remove_id}"},
+            )
+            if c["from_qu_id"] < c["to_qu_id"]  # Grocy deletes the inverse itself
+            and (keep_id, c["from_qu_id"], c["to_qu_id"]) in kept_factors
+        ]
+        for row in dropped:
+            client.delete(f"/api/objects/quantity_unit_conversions/{int(row['id'])}")
+        try:
+            client.post(f"/api/stock/products/{keep_id}/merge/{remove_id}", {})
+        except GrocyAPIError as exc:
+            log.error("Failed to merge product %s into %s: %s", remove_id, keep_id, exc)
+            for row in dropped:
+                client.post(
+                    "/api/objects/quantity_unit_conversions",
+                    {k: row[k] for k in ("product_id", "from_qu_id", "to_qu_id", "factor")},
+                )
+            return {"status": "error", "error": f"Grocy refused the merge: {exc}"}
+        return {
+            "status": "success",
+            "kept": {"id": keep_id, "name": keep["name"]},
+            "removed": {"id": remove_id, "name": remove["name"]},
+        }
 
     @mcp.tool(annotations=DESTRUCTIVE)
     def create_quantity_unit_conversion(
@@ -1079,8 +1195,8 @@ def register(mcp: FastMCP, client: GrocyClient) -> None:
                 "error": f"Barcode '{existing['barcode']}' already belongs to product '{owner['name']}' (ID {owner_id})",
                 "existing_product": {"id": owner_id, "name": owner["name"]},
                 "suggestion": (
-                    "Use that product, or if it is a duplicate of this one, "
-                    "remove the barcode there first (remove_product_barcode)"
+                    "Use that product, or if it is a duplicate of this one, ask "
+                    "the user which to keep and merge them (merge_products)"
                 ),
             }
 
