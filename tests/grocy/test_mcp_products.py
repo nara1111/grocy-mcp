@@ -106,6 +106,29 @@ async def test_create_conversion_updates_existing_one(
             (units["g"], units["pack"], 0.002),
         }
 
+        # A real factor stays, and the result names it.
+        result = await call_tool(
+            "create_quantity_unit_conversion",
+            from_unit_name="pack",
+            to_unit_name="g",
+            factor=200,
+            product_id=product_id,
+        )
+        assert result["status"] == "exists", result
+        assert result["conversion"]["factor"] == 500
+        result = await call_tool(
+            "create_quantity_unit_conversion",
+            from_unit_name="pack",
+            to_unit_name="g",
+            factor=500,
+            product_id=product_id,
+        )
+        assert result["status"] == "unchanged", result
+        assert _conversions(api_get, product_id) == {
+            (units["pack"], units["g"], 500),
+            (units["g"], units["pack"], 0.002),
+        }
+
         # The inverse direction is the same conversion pair.
         result = await call_tool(
             "create_quantity_unit_conversion",
@@ -113,6 +136,7 @@ async def test_create_conversion_updates_existing_one(
             to_unit_name="pack",
             factor=0.004,
             product_id=product_id,
+            overwrite=True,
         )
         assert result["status"] == "updated", result
         assert result["previous_factor"] == 0.002
@@ -120,8 +144,46 @@ async def test_create_conversion_updates_existing_one(
             (units["pack"], units["g"], 250),
             (units["g"], units["pack"], 0.004),
         }
+
+        # A rounded inverse still counts as the same factor.
+        for from_unit, to_unit, factor, status in (
+            ("g", "pack", 1 / 3, "updated"),
+            ("g", "pack", 1 / 3, "unchanged"),
+            ("pack", "g", 3, "unchanged"),
+        ):
+            result = await call_tool(
+                "create_quantity_unit_conversion",
+                from_unit_name=from_unit,
+                to_unit_name=to_unit,
+                factor=factor,
+                product_id=product_id,
+                overwrite=status == "updated",
+            )
+            assert result["status"] == status, result
     finally:
         api_delete(f"/api/objects/products/{product_id}")
+
+
+@pytest.mark.asyncio
+async def test_create_conversion_keeps_a_global_factor_of_one(
+    call_tool, api_post, api_delete, name_factory
+):
+    # Only a product's 1:1 conversion is Grocy's placeholder, a global one is real.
+    ids = [
+        int(api_post("/api/objects/quantity_units", {"name": name_factory(n)})["created_object_id"])
+        for n in ("bunch", "bundle")
+    ]
+    try:
+        for factor, status in ((1, "success"), (2, "exists")):
+            result = await call_tool(
+                "create_quantity_unit_conversion", from_qu_id=ids[0], to_qu_id=ids[1], factor=factor
+            )
+            assert result["status"] == status, result
+        assert result["conversion"]["factor"] == 1
+    finally:
+        await call_tool("delete_quantity_unit_conversion", from_qu_id=ids[0], to_qu_id=ids[1])
+        for unit_id in ids:
+            api_delete(f"/api/objects/quantity_units/{unit_id}")
 
 
 @pytest.mark.asyncio
