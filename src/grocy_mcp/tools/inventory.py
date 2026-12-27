@@ -311,7 +311,13 @@ def set_stock_amounts(
             elif change < 0:
                 client.post(
                     f"/api/stock/products/{pid}/consume",
-                    {"amount": -change, "location_id": loc_id},
+                    {
+                        "amount": -change,
+                        "location_id": loc_id,
+                        # Grocy 4.7.1 checks the first key but reads the second (a typo there).
+                        "transaction_type": "inventory-correction",
+                        "transactiontype": "inventory-correction",
+                    },
                 )
         except Exception as e:
             log.error("Failed to set stock of product %s: %s", pid, e)
@@ -811,11 +817,9 @@ def register(mcp: FastMCP, client: GrocyClient) -> None:
         user scanned the location onto the scan list, use
         book_scan_list_as_inventory instead.
 
-        A higher count is booked as an inventory correction into the
-        location, with the product's default best-before date. A lower count
-        is booked as consumption from that location (Grocy books no
-        inventory correction for a single location). Both show up in
-        Grocy's stock journal and can be undone there.
+        Differences are booked as inventory corrections, not as purchase or
+        consumption; a higher count gets the product's default best-before
+        date. They show up in Grocy's stock journal and can be undone there.
 
         Args:
             items: The counted products. amount 0 removes the product's

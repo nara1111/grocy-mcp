@@ -30,3 +30,4 @@ they have an entry: `Added`, `Changed`, `Fixed`, `Removed`, `Internal`.
 - Standalone setup: the scanner page opens in a browser. Caddy asked for the bearer token on `/scan` too, which a browser cannot send; now the page and its API are limited to `MCP_ALLOWED_IPS` only, `/mcp` still needs the token. Anyone in the allowed networks can book stock there; the README says how to narrow that (#50).
 - Open Food Facts: the search by product name uses the new Open Food Facts search service instead of the old endpoint, which timed out or answered with an error (#27).
 - `consume_product` no longer reports an error after a successful booking when Grocy's new stock cannot be read, which made agents book twice. It answers with a warning, as do the other booking tools (#46).
+- Inventory: `set_stock_amount` and `book_scan_list_as_inventory` book a lower count as an inventory correction instead of consumption, so a count no longer distorts Grocy's consumption statistics (#53).
