@@ -18,32 +18,38 @@ def unit_ids(api_get) -> dict[str, int]:
 
 @pytest.fixture
 def canned_product(api_get, api_post, api_delete, unit_ids, name_factory):
-    """A product stocked in packs, with 1 pack = 240 g."""
+    """A product stocked in packs, with 1 pack = 240 g (or as given)."""
     created: list[int] = []
 
-    def _create(name: str) -> dict[str, Any]:
+    def _create(
+        name: str,
+        stock_unit: str = "pack",
+        purchase_unit: str = "",
+        grams: float | None = 240,
+    ) -> dict[str, Any]:
         product_id = int(
             api_post(
                 "/api/objects/products",
                 {
                     "name": name_factory(name),
-                    "qu_id_stock": unit_ids["pack"],
-                    "qu_id_purchase": unit_ids["pack"],
-                    "qu_id_consume": unit_ids["pack"],
+                    "qu_id_stock": unit_ids[stock_unit],
+                    "qu_id_purchase": unit_ids[purchase_unit or stock_unit],
+                    "qu_id_consume": unit_ids[stock_unit],
                     "location_id": int(api_get("/api/objects/locations")[0]["id"]),
                 },
             )["created_object_id"]
         )
         created.append(product_id)
-        api_post(
-            "/api/objects/quantity_unit_conversions",
-            {
-                "from_qu_id": unit_ids["pack"],
-                "to_qu_id": unit_ids["g"],
-                "factor": 240,
-                "product_id": product_id,
-            },
-        )
+        if grams is not None:
+            api_post(
+                "/api/objects/quantity_unit_conversions",
+                {
+                    "from_qu_id": unit_ids[stock_unit],
+                    "to_qu_id": unit_ids["g"],
+                    "factor": grams,
+                    "product_id": product_id,
+                },
+            )
         return api_get(f"/api/objects/products/{product_id}")
 
     yield _create
@@ -177,6 +183,95 @@ async def test_update_and_remove_one_ingredient(
 
     missing = await call_tool("remove_recipe_ingredient", ingredient_id=second)
     assert missing["status"] == "error"
+
+
+@pytest.mark.asyncio
+async def test_replace_the_product_of_an_ingredient(
+    call_tool, api_get, api_put, unit_ids, canned_product, recipe_cleanup, name_factory
+):
+    butter = canned_product("butter")
+    margarine = canned_product("margarine", stock_unit="g", grams=None)
+    ghee = canned_product("ghee", grams=250)
+    # Purchased in g: Grocy adds a 1:1 g <-> piece conversion, a placeholder.
+    tofu = canned_product("tofu", stock_unit="piece", purchase_unit="g", grams=None)
+    recipe_name = name_factory("shortbread")
+    created = await call_tool(
+        "create_recipe",
+        name=recipe_name,
+        ingredients=[
+            {
+                "product_id": int(butter["id"]),
+                "amount": 250,
+                "unit_name": "g",
+                "note": "soft",
+                "ingredient_group": "Dough",
+                "optional": True,
+            }
+        ],
+    )
+    recipe_cleanup.append(int(created["recipe_id"]))
+    ingredient_id = created["results"][0]["ingredient_id"]
+    path = f"/api/objects/recipes_pos/{ingredient_id}"
+
+    async def replace(**kwargs: Any) -> dict[str, Any]:
+        return await call_tool(
+            "update_recipe_ingredient", ingredient_id=ingredient_id, **kwargs
+        )
+
+    before = api_get(path)
+    assert before["amount"] == pytest.approx(250 / 240, rel=1e-6)  # packs of butter
+
+    updated = await replace(product_name=margarine["name"])
+    assert updated["status"] == "success", updated
+    assert updated["product_name"] == margarine["name"]
+    assert updated["stock_unit_name"] == "g"
+    assert "product_id" in updated["updated_fields"]
+    # Everything but the product and its stock amount stays. The amount is exact:
+    # a rounding residue would count as missing with 250 g in stock.
+    assert api_get(path) == {
+        **before,
+        "product_id": int(margarine["id"]),
+        "amount": 250,
+    }
+
+    updated = await replace(product_id=int(ghee["id"]))
+    assert updated["stock_amount"] == pytest.approx(1)
+    assert updated["stock_unit_name"] == "pack"
+    [recipe] = await call_tool("get_recipes", query=recipe_name, details=True)
+    [ingredient] = recipe["ingredients"]
+    assert ingredient["product_name"] == ghee["name"]
+    assert (ingredient["amount"], ingredient["unit_name"]) == (pytest.approx(250), "g")
+
+    unchanged = api_get(path)
+    no_conversion = await replace(product_id=int(tofu["id"]))
+    assert no_conversion["status"] == "error", no_conversion
+    assert "piece" in {u["name"] for u in no_conversion["valid_units"]}
+    ambiguous = await replace(product_name="-test-")
+    assert ambiguous["status"] == "error", ambiguous
+    assert ambiguous["matches"]
+    # A new unit without an amount: 250 of what?
+    no_amount = await replace(product_id=int(tofu["id"]), qu_id=unit_ids["piece"])
+    assert no_amount["status"] == "error", no_amount
+    assert "amount" in no_amount["suggestion"]
+    assert api_get(path) == unchanged
+
+    updated = await replace(
+        product_id=int(tofu["id"]), amount=2, qu_id=unit_ids["piece"]
+    )
+    assert updated["status"] == "success", updated
+    position = api_get(path)
+    assert (position["amount"], position["qu_id"]) == (2, unit_ids["piece"])
+    assert position["note"] == "soft"
+
+    # "Only check a single unit in stock" keeps the amount as entered.
+    api_put(path, {"only_check_single_unit_in_stock": 1})
+    no_amount = await replace(product_id=int(ghee["id"]), qu_id=unit_ids["g"])
+    assert no_amount["status"] == "error", no_amount
+    updated = await replace(product_id=int(ghee["id"]))
+    assert updated["status"] == "success", updated
+    position = api_get(path)
+    assert position["product_id"] == int(ghee["id"])
+    assert (position["amount"], position["qu_id"]) == (2, unit_ids["piece"])
 
 
 @pytest.mark.asyncio

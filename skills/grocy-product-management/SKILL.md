@@ -228,7 +228,7 @@ There is no tool to merge products. Move what hangs on the duplicate to the prod
 
 1. `get_products(query=..., details=True)` for both: barcodes, conversions, parent.
 2. Barcodes: `remove_product_barcode`, then `add_product_barcode` on the kept product with the package size and note.
-3. Recipe ingredients: find them with `get_recipes(details=True)`, then `remove_recipe_ingredient` and `add_recipe_ingredients` with the kept product.
+3. Recipe ingredients: find them with `get_recipes(details=True)`, then `update_recipe_ingredient(ingredient_id=..., product_id=...)` with the kept product.
 4. Stock: `get_stock(product_name=...)`, `consume_product` on the duplicate, `purchase_product(best_before_date=...)` on the kept one, in its stock unit.
 5. Minimum stock (`update_product(min_stock_amount=...)`) and shopping list items to the kept product.
 6. `delete_product(product_name=...)` on the duplicate, once the user agreed. It refuses while stock or references remain and names them.
