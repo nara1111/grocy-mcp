@@ -50,13 +50,14 @@ Docker network. Caddy
   or skips certificate verification. With `MCP_TLS` set to an email address and
   `MCP_SITE_ADDRESS` to a public domain that points at the host, Caddy gets a
   public certificate instead; this needs `MCP_HTTPS_PORT=443`.
-- rejects requests without `Authorization: Bearer <MCP_BEARER_TOKEN>` with `401`.
-  The token has no default; generate one with `openssl rand -hex 32`.
 - rejects clients outside private networks with `403`. `MCP_ALLOWED_IPS` takes
-  other ranges, in Caddy's `remote_ip` syntax.
+  other ranges, separated by spaces, in Caddy's `remote_ip` syntax.
+- rejects requests without `Authorization: Bearer <MCP_BEARER_TOKEN>` with `401`.
+  The token has no default; generate one with `openssl rand -hex 32`. Only the
+  scanner page works without it, see [Who can open the page](#who-can-open-the-page).
 
 The endpoint is `https://<MCP_SITE_ADDRESS>:<MCP_HTTPS_PORT>/mcp`, by default
-`https://localhost:8443/mcp`.
+`https://localhost:8443/mcp`; the [scanner page](#scanner-page) is at `/scan`.
 
 ### Local (development)
 
@@ -113,7 +114,15 @@ The bar at the bottom does the same for all products: *Consume* or *Open*. Each 
 
 In Home Assistant the add-on shows the page as the sidebar panel *Grocy Scanner* (see [DOCS.md](DOCS.md#scanner-in-the-sidebar)); inside a frame the menu offers *Open in new tab* in case the camera is blocked there.
 
-The camera needs Chrome on Android and HTTPS; other browsers can type the barcode digits. The scan list and document uploads are kept in `DATA_DIR`. The page and its API have no authentication of their own, so serve them only behind a reverse proxy in a trusted network.
+The camera needs Chrome on Android and HTTPS; other browsers can type the barcode digits. The scan list and document uploads are kept in `DATA_DIR`.
+
+### Who can open the page
+
+The page and its API have no authentication of their own, so serve them only behind a reverse proxy in a trusted network.
+
+In the [standalone setup](#docker-standalone) the page needs no token, because a browser cannot send one. **Anyone in the networks that `MCP_ALLOWED_IPS` allows (by default all private networks) can open it, see products, stock and uploaded documents, and book stock in Grocy.** Everyone else gets `403`.
+
+To narrow this, list devices or ranges in `.env`, for example `MCP_ALLOWED_IPS=192.168.1.20 192.168.1.32/28`. The list also applies to `/mcp`, so include your MCP client's machine; a client on the Docker host itself must then use the host's LAN address, not `localhost`. Do narrow it if the port is reachable from the internet: by default Docker passes IPv6 connections on with a private address of its own, which the default list allows.
 
 ## Skills
 
