@@ -389,7 +389,9 @@ def register(mcp: FastMCP, client: GrocyClient) -> None:
     """Register recipe tools."""
 
     @mcp.tool(annotations=READ_ONLY)
-    def get_recipes(query: str = "", details: bool = False) -> list[dict[str, Any]]:
+    def get_recipes(
+        query: str = "", details: bool = False, recipe_id: int | None = None
+    ) -> list[dict[str, Any]]:
         """
         Search or list recipes by name.
 
@@ -398,6 +400,8 @@ def register(mcp: FastMCP, client: GrocyClient) -> None:
                    Leave empty to list all recipes.
             details: Also return each recipe's ingredients. Narrow the query
                      first; details for every recipe make a large response.
+            recipe_id: Only this recipe, always with details; an empty list
+                       when there is none with this ID.
 
         Returns:
             List of recipes with id, name, base_servings, desired_servings
@@ -418,6 +422,9 @@ def register(mcp: FastMCP, client: GrocyClient) -> None:
             recipes = [
                 r for r in recipes if query_lower in str(r.get("name", "")).lower()
             ]
+        if recipe_id is not None:
+            details = True
+            recipes = [r for r in recipes if r["id"] == recipe_id]
         if not details:
             return shape_response(recipes, _RECIPE_KEEP)
         shaped = shape_response(recipes, _RECIPE_KEEP | {"description"})

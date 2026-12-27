@@ -40,7 +40,7 @@ def forbid_unknown_arguments(mcp: FastMCP) -> None:
     """Reject tool calls with arguments a tool does not take, naming the valid ones.
 
     FastMCP's argument models ignore unknown keys, so a misspelt or invented
-    argument (get_stock(query=...)) silently did nothing.
+    argument silently did nothing.
     """
     for tool in mcp._tool_manager.list_tools():
         base = tool.fn_metadata.arg_model

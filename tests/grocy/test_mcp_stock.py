@@ -351,6 +351,13 @@ class TestGetStockFilters:
             )
             assert mine(group_and_location) == [(grouped_name, other["name"])]
 
+            by_query = await stock(query=grouped_name[2:].upper())
+            assert by_query == by_id
+            query_and_location = await stock(
+                query=grouped_name[2:], location_id=int(other["id"])
+            )
+            assert mine(query_and_location) == [(grouped_name, other["name"])]
+
             product_and_group = await stock(
                 product_id=loose_id, product_group_id=group_id
             )

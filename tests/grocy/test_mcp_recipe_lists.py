@@ -78,6 +78,9 @@ class TestListModeIsShort:
         assert detailed[0]["description"] == "<p>Stir for a long time.</p>"
         assert detailed[0]["ingredients"] == []
 
+        assert await call_tool("get_recipes", recipe_id=recipe_id) == detailed
+        assert await call_tool("get_recipes", recipe_id=999999999) == []
+
 
 class TestRecipesWithoutIngredients:
     @pytest.mark.asyncio

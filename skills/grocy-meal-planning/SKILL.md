@@ -30,11 +30,11 @@ Load the **grocy-household-profile** skill for: dietary settings and any custom 
 
 ### Meal Plan Queries
 
-- `get_meal_plan(from_date=..., to_date=...)` — get meal plan entries for a date range. Each entry carries `day`, `type` (`recipe`, `product` or `note`), `recipe_id` with `recipe_name`, `recipe_servings`, `product_id` with `product_name`, and `section_id` with `section_name` (the meal type), so one call tells you what is planned.
+- `get_meal_plan(start_date=..., end_date=...)` — get meal plan entries for a date range. Each entry carries `day`, `type` (`recipe`, `product` or `note`), `recipe_id` with `recipe_name`, `recipe_servings`, `product_id` with `product_name`, and `section_id` with `section_name` (the meal type), so one call tells you what is planned.
 
 ### Meal Plan Operations
 
-- `create_meal_plan_entry(recipe_id=..., recipe_name=..., date=..., meal_type=..., servings=...)` — add a recipe to the meal plan. Date format: "YYYY-MM-DD". `meal_type` is optional and must name a section configured in Grocy; an unknown name returns an error with `available_sections`. `servings` defaults to the recipe's base servings.
+- `create_meal_plan_entry(recipe_id=..., recipe_name=..., day=..., meal_type=..., servings=...)` — add a recipe to the meal plan. Date format: "YYYY-MM-DD". `meal_type` is optional and must name a section configured in Grocy; an unknown name returns an error with `available_sections`. `servings` defaults to the recipe's base servings.
 - `delete_meal_plan_entry(meal_plan_id=...)` — remove a meal plan entry. **Get the ID from the `get_meal_plan()` response.**
 
 ### After Cooking
@@ -45,7 +45,7 @@ Load the **grocy-household-profile** skill for: dietary settings and any custom 
 
 ```
 User: "What's for dinner this week?"
-Agent: get_meal_plan(from_date="2024-04-15", to_date="2024-04-21")
+Agent: get_meal_plan(start_date="2024-04-15", end_date="2024-04-21")
 ```
 
 ### Response Format
@@ -77,7 +77,7 @@ For empty days, offer suggestions: "Wednesday has no meals planned. Want me to s
 
 ```
 User: "Plan Pasta Carbonara for Monday dinner"
-Agent: create_meal_plan_entry(recipe_name="Pasta Carbonara", date="2024-04-15", meal_type="Dinner")
+Agent: create_meal_plan_entry(recipe_name="Pasta Carbonara", day="2024-04-15", meal_type="Dinner")
 ```
 
 ### Multiple Meals
@@ -96,7 +96,7 @@ Agent:
 User: "Add Pasta Carbonara to Monday"
 Agent: "Which meal? Breakfast, lunch, or dinner?"   (offer the section names Grocy has)
 User: "Dinner"
-Agent: create_meal_plan_entry(recipe_name="Pasta Carbonara", date="2024-04-15", meal_type="Dinner")
+Agent: create_meal_plan_entry(recipe_name="Pasta Carbonara", day="2024-04-15", meal_type="Dinner")
 ```
 
 ## Workflow: Recipe Was Cooked
@@ -115,7 +115,7 @@ Ask for the servings if the user doesn't say; the meal plan entry's servings are
 ```
 User: "Remove Tuesday's dinner"
 Agent:
-  1. get_meal_plan(from_date="2024-04-16", to_date="2024-04-16")
+  1. get_meal_plan(start_date="2024-04-16", end_date="2024-04-16")
   2. Find the entry with section_name "Dinner", take its id
   3. "I found 'Chicken Stir Fry' planned for Tuesday dinner. Remove it?"
   4. User confirms
@@ -129,7 +129,7 @@ User: "Move Monday's dinner to Wednesday"
 Agent:
   1. Get Monday's dinner entry
   2. Delete it: delete_meal_plan_entry(meal_plan_id=...)
-  3. Create new entry: create_meal_plan_entry(..., date="Wednesday")
+  3. Create new entry: create_meal_plan_entry(..., day="Wednesday")
 ```
 
 ### Reschedule
@@ -140,7 +140,7 @@ Grocy doesn't have an "update" endpoint for meal plans. To reschedule:
 
 ## Servings
 
-Pass the servings the user wants: "2 portions of the curry on Friday" → `create_meal_plan_entry(recipe_name="Chicken Curry", date="...", servings=2)`. Grocy scales the ingredients of that entry (and the shopping list built from the plan) to these servings. Without `servings` the recipe's base servings are used.
+Pass the servings the user wants: "2 portions of the curry on Friday" → `create_meal_plan_entry(recipe_name="Chicken Curry", day="...", servings=2)`. Grocy scales the ingredients of that entry (and the shopping list built from the plan) to these servings. Without `servings` the recipe's base servings are used.
 
 ## Suggested Workflow: Weekly Planning
 
@@ -160,9 +160,9 @@ A typical weekly planning session:
 
 | User request | Tool sequence |
 |--------------|---------------|
-| "What's for dinner?" | `get_meal_plan(from_date=today, to_date=today)` |
-| "Show this week's plan" | `get_meal_plan(from_date=..., to_date=...)` |
-| "Plan dinner for Monday" | `create_meal_plan_entry(date="2024-04-15", meal_type="Dinner", ...)` |
+| "What's for dinner?" | `get_meal_plan(start_date=today, end_date=today)` |
+| "Show this week's plan" | `get_meal_plan(start_date=..., end_date=...)` |
+| "Plan dinner for Monday" | `create_meal_plan_entry(day="2024-04-15", meal_type="Dinner", ...)` |
 | "Remove Tuesday lunch" | Find entry → `delete_meal_plan_entry(meal_plan_id=...)` |
 | "Plan meals for the week" | Interactive workflow: suggest → confirm → create |
 | "We cooked [recipe]" | `consume_recipe(recipe_name="...", servings=...)` |
