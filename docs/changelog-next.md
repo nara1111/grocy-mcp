@@ -8,6 +8,7 @@ they have an entry: `Added`, `Changed`, `Fixed`, `Removed`, `Internal`.
 
 ### Added
 
+- `merge_products` merges a duplicate product into the one to keep: stock with best-before dates and prices, the journal, barcodes, conversions, recipe ingredients, meal plan and shopping list move over, then the duplicate is deleted. It refuses, without changing anything, when amounts would become wrong, e.g. with different stock units or package sizes. Skill `grocy-product-management` uses it instead of the manual steps (#39).
 - `update_product` sets the quick consume and quick open amounts (`quick_consume_amount`, `quick_open_amount`). Its result and `get_products(details=True)` return them, together with `move_on_open`, the default consume location and `default_best_before_days_after_open` (#60).
 - Receipt import: receipt lines take a `note` with the brand or variety. It goes on the stock entry and is remembered with the receipt alias, so the next receipt sets it on its own; `check_receipt` shows it per line. Known aliases without a note get one the same way, existing notes stay (#63).
 - Recipes: `update_recipe_ingredient` takes `product_name` or `product_id` to replace an ingredient's product. The ingredient keeps its note, group and unit, and the amount is converted to the new product's stock unit (#52).

@@ -10,7 +10,7 @@ description: >
   "add goat cheese to my products", "create a new product", "look up
   nutritional info for X", "scan this barcode", sends a photo of a barcode,
   says "look at my scans" / "schau dir meine Scans an" (the scan list),
-  wants to change a product's unit or delete a duplicate product,
+  wants to change a product's unit or merge or delete a duplicate product,
   or discusses product database management. For tracking stock of existing
   products, use grocy-inventory-management instead.
 ---
@@ -47,7 +47,8 @@ Each Grocy product has:
 - `create_product(name=..., location_name=..., location_id=..., qu_id_stock=..., qu_id_purchase=..., qu_id_consume=..., qu_stock_name=..., qu_purchase_name=..., qu_consume_name=..., default_best_before_days=..., calories=..., product_group_id=..., parent_product_name=..., parent_product_id=..., description=..., min_stock_amount=..., purchase_to_stock_factor=...)` — create a new product. Most parameters are optional with sensible defaults. When the purchase unit differs from the stock unit, pass `purchase_to_stock_factor` (stock units per purchase unit, e.g. 750 for a 750 g pack stocked in g): without it Grocy sets 1 purchase unit = 1 stock unit, and the result lists that in `warnings`. Same for a differing consume unit: correct the 1:1 conversion named in `warnings` with `create_quantity_unit_conversion`.
 - `update_product(product_id=..., name=..., description=..., location_id=..., location_name=..., parent_product_name=..., parent_product_id=..., default_best_before_days=..., calories=..., product_group_id=..., min_stock_amount=..., treat_opened_as_out_of_stock=..., move_on_open=..., default_consume_location_name=..., default_consume_location_id=..., default_best_before_days_after_open=..., quick_consume_amount=..., quick_open_amount=...)` — update an existing product. Only provided fields are sent to Grocy. `treat_opened_as_out_of_stock=False` lets an opened package count towards the minimum stock (Grocy's default `True`: it does not). `move_on_open=True` with a default consume location moves opened stock there (e.g. pantry → fridge). The quick amounts are what the buttons in Grocy's stock overview book, in the stock unit.
 - `update_product(product_id=..., qu_stock_name=..., qu_purchase_name=..., qu_consume_name=..., qu_id_stock=..., qu_id_purchase=..., qu_id_consume=..., purchase_to_stock_factor=...)` — change the units, by name or ID, as in `create_product`. The stock unit changes only while the product has no stock: otherwise the error says how much is where; book it to 0, change the unit, book it again in the new unit. Purchase and consume units that were the old stock unit follow the new one. A product that was ever in stock also needs a conversion between the old and the new stock unit first (the error says so): ask the size, e.g. `create_quantity_unit_conversion(product_name="Pickled radish", from_unit_name="jar", to_unit_name="g", factor=300)`, then change the unit. With the stock unit, the minimum stock is converted and the quick amounts are set to 1; `adjusted` in the result has the old and new values: tell the user. Without a real conversion the minimum stock keeps its number and a warning says so: ask for the right one.
-- `delete_product(product_name=..., product_id=..., force=...)` — delete a product, e.g. a duplicate. Refused while it has stock (the error says how much and where). Refused while recipes, shopping list or meal plan entries or child products use it (`references`); ask the user, then `force=True` deletes it anyway and Grocy removes those entries with it. Grocy cannot restore a deleted product.
+- `merge_products(keep_product_name=..., keep_product_id=..., remove_product_name=..., remove_product_id=...)` — merge a duplicate into the product to keep and delete the duplicate; see "Merging a Duplicate".
+- `delete_product(product_name=..., product_id=..., force=...)` — delete a product nobody needs, e.g. one created by mistake (a duplicate: `merge_products`). Refused while it has stock (the error says how much and where). Refused while recipes, shopping list or meal plan entries or child products use it (`references`); ask the user, then `force=True` deletes it anyway and Grocy removes those entries with it. Grocy cannot restore a deleted product.
 
 ### Barcode Operations
 
@@ -81,7 +82,7 @@ Agent: get_products(query="goat cheese")
 
 If found: "Goat cheese already exists in your product list. Did you want to add it to your stock instead?"
 
-If not found, search for **similar** products before creating anything: singular and plural, synonyms and other names in the user's language (Möhren ↔ Karotten, Gouda ↔ Käsescheiben), the generic form (Gouda → Käse), other languages, a shorter name ("cheese"), fresh ↔ dried (thyme ↔ dried thyme), puree ↔ the raw product, other syrups or nuts that do the same job. Run a few `get_products(query=...)` calls with the main word. If no search finds anything, list the products of the target location (`get_stock(location_name=...)`, or page `get_products(limit=50)` and look at `location_name`) and check them for the same thing under another name. If something fits, propose it: "You have Dried thyme — use that instead (about 1/3 of the fresh amount)?" Create a new product only when the user wants it or nothing fits. Duplicate products split stock and barcodes and are hard to merge later.
+If not found, search for **similar** products before creating anything: singular and plural, synonyms and other names in the user's language (Möhren ↔ Karotten, Gouda ↔ Käsescheiben), the generic form (Gouda → Käse), other languages, a shorter name ("cheese"), fresh ↔ dried (thyme ↔ dried thyme), puree ↔ the raw product, other syrups or nuts that do the same job. Run a few `get_products(query=...)` calls with the main word. If no search finds anything, list the products of the target location (`get_stock(location_name=...)`, or page `get_products(limit=50)` and look at `location_name`) and check them for the same thing under another name. If something fits, propose it: "You have Dried thyme — use that instead (about 1/3 of the fresh amount)?" Create a new product only when the user wants it or nothing fits. Duplicate products split stock and barcodes.
 
 ### Step 2: Gather Information
 
@@ -202,7 +203,7 @@ Ask in this order:
    - **Yes → a parent product with one child per variety** ("Onion" with "Red onion"; "Flour" with "Rye flour"). Recipes point to the parent unless they need the variety.
 3. **Before creating anything**, search existing products (singular and plural, synonyms, the household's language; see "Check if Product Exists"). A duplicate splits stock, barcodes and aliases.
 
-When unsure, start with one product: making a variety a child later is cheap, merging children back is not.
+When unsure, start with one product: making a variety a child later is cheap.
 
 **One product, many barcodes**, for example BBQ sauces of different brands and flavours:
 
@@ -222,14 +223,14 @@ When unsure, start with one product: making a variety a child later is cheap, me
 
 ### Merging a Duplicate
 
-There is no tool to merge products. Move what hangs on the duplicate to the product you keep, then delete the duplicate:
+`merge_products` moves everything that hangs on the duplicate (stock with dates and prices, journal, barcodes, conversions, recipe ingredients, shopping list, meal plan) to the product you keep, then deletes the duplicate. Grocy cannot undo it.
 
-1. `get_products(query=..., details=True)` for both: barcodes, conversions, parent.
-2. Barcodes: `remove_product_barcode`, then `add_product_barcode` on the kept product with the package size and note.
-3. Recipe ingredients: find them with `get_recipes(details=True)`, then `update_recipe_ingredient(ingredient_id=..., product_id=...)` with the kept product.
-4. Stock: `get_stock(product_name=...)`, `consume_product` on the duplicate, `purchase_product(best_before_date=...)` on the kept one, in its stock unit.
-5. Minimum stock (`update_product(min_stock_amount=...)`) and shopping list items to the kept product.
-6. `delete_product(product_name=...)` on the duplicate, once the user agreed. It refuses while stock or references remain and names them.
+1. `get_products(query=..., details=True)` for both: units, conversions, barcodes, minimum stock, parent.
+2. Ask the user: which one stays, and that the other one will be deleted. The kept product's name, location and other settings stay as they are.
+3. `merge_products(keep_product_name="Oat flakes", remove_product_name="Rolled oats")`.
+4. The duplicate's minimum stock and parent are not carried over: ask, then set them with `update_product`.
+
+If it refuses, nothing has changed, and the `suggestion` says what to do first. Different stock units: change one of them with `update_product(qu_stock_name=...)`, which needs that product to have no stock. If the duplicate has stock, note amount, best-before date and location (`get_stock`), book it to 0, change its unit, merge, then book the stock on the kept product in its unit.
 
 ## Quantity Unit Handling
 
@@ -281,7 +282,7 @@ Use the household profile to suggest defaults:
 | "What is this barcode?" | `get_products(barcode="...")` |
 | "Remove this barcode" | `remove_product_barcode(barcode="...")` |
 | "Count X in jars, not grams" | `update_product(product_id=..., qu_stock_name="jar")` (no stock, see above) |
-| "Delete the duplicate X" | move barcodes, recipes, stock → `delete_product(product_name="...")` |
+| "Delete the duplicate X" | ask which one stays → `merge_products(keep_product_name="...", remove_product_name="...")` |
 | "Look at my scans" | `get_scan_list()` → talk, book nothing unasked → ask, then `get_scan_list(clear=True, force=True)` |
 | "What units are available?" | `get_master_data()` → `quantity_units` |
 | "What locations exist?" | `get_master_data()` → `locations` |
@@ -341,7 +342,7 @@ Use `get_master_data()` to discover available locations.
 }
 ```
 
-Tell the user. If the two products are duplicates, ask which to keep; move the barcode with `remove_product_barcode` and `add_product_barcode`.
+Tell the user. If the two products are duplicates, ask which to keep and merge them (see "Merging a Duplicate"). If only the barcode is on the wrong product, move it with `remove_product_barcode` and `add_product_barcode`.
 
 ### Barcode Fails the Check Digit
 
